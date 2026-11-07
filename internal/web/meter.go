@@ -295,7 +295,17 @@ func meterFromForm(r *http.Request, w *config.Watch, base config.Watch) []fieldE
 	if slices.Contains(config.CounterClasses, w.DeviceClass) {
 		w.Counter = false
 	}
-	if _, ok := r.Form["max_rise"]; ok {
+	// Max rise is a counter's setting, and the page hides its field for a
+	// watch that isn't one (Counter unticked, or the device class moved
+	// off energy, water, gas or volume). The hidden field still posts, so
+	// it is dropped here, as unit and counter are dropped for types that
+	// don't use them, instead of refusing the save over a field the user
+	// can't see. Hand-written YAML keeps config.checkCounter's strict
+	// check. The drop comes instead of the parse, not before it: a parse
+	// would write the value straight back.
+	if !w.IsCounter() {
+		w.MaxRise = 0
+	} else if _, ok := r.Form["max_rise"]; ok {
 		w.MaxRise = 0
 		if v := strings.TrimSpace(r.FormValue("max_rise")); v != "" {
 			f, err := strconv.ParseFloat(v, 64)

@@ -108,8 +108,10 @@ type gateTest struct {
 // testGate reads the form's gate (gateFromForm) from the frame the value
 // was cut from, with the gate's engine (the form's, or the value's) and
 // preprocessing. nil when the form has no gate. A gate whose fields don't
-// parse isn't read: Note says so.
-func (s *Server) testGate(ctx context.Context, r *http.Request, wc config.Watch, frame image.Image, valueEngine string, prep config.Preprocess) *gateTest {
+// parse isn't read: Note says so. letters is the value's Letters setting
+// as the form has it: a gate read with the value's engine reads with it,
+// as the running watch does (supervisor.gateEngine).
+func (s *Server) testGate(ctx context.Context, r *http.Request, wc config.Watch, frame image.Image, valueEngine string, letters bool, prep config.Preprocess) *gateTest {
 	ttype := wc.Trigger.Type
 	if _, ok := r.Form["ttype"]; ok {
 		ttype = r.FormValue("ttype")
@@ -136,7 +138,12 @@ func (s *Server) testGate(ctx context.Context, r *http.Request, wc config.Watch,
 	if gt.Engine == "" {
 		gt.Engine = "tesseract"
 	}
-	eng, err := s.engines.For(tw.GateEngine())
+	// As the running watch reads it: a gate on the value's engine (named
+	// or not; "" is tesseract) shares the value's letters setting, and a
+	// gate with an engine of its own reads without letters. Test said
+	// "closed" on a lettered code the watch read, and steered the user to
+	// a pattern on '?' that made the watch skip every frame.
+	eng, err := s.engines.ForWatch(tw.GateEngine(), letters && engineName(tw.GateEngine()) == engineName(valueEngine))
 	if err != nil {
 		gt.Note = "The gate box wasn't read: " + gt.Engine + " isn't available on this box."
 		return gt

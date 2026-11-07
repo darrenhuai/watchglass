@@ -229,7 +229,7 @@ func (s *Server) Handler() http.Handler {
 	// cop rejects cross-origin browser POSTs (via Sec-Fetch-Site, falling
 	// back to Origin-vs-Host) to the POST routes above — CSRF protection
 	// for /watch/new, /watch/{name}/test, /test-notify, /save, /delete,
-	// /move-box and /keep-box
+	// /accept-lower, /move-box and /keep-box
 	// (a cross-site page must not make watchglass post to URLs of its
 	// choosing any more than it may change the config).
 	// Non-browser clients (curl, scripts) send neither header and are
@@ -904,7 +904,7 @@ func (s *Server) takeFlash(w http.ResponseWriter, r *http.Request) *flash {
 		}
 		f.Reason = ""
 		return f
-	case "deleted", "accepted", "drift-moved", "drift-kept", "drift-gone", "drift-changed":
+	case "deleted", "accepted", "drift-moved", "drift-moved-gate", "drift-kept", "drift-gone", "drift-changed":
 		f.Reason = ""
 		return f
 	case "created", "acceptfail":
@@ -1103,6 +1103,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		s.logf("ERROR: create %s: watch vanished immediately after persisting; starting with pre-validation config", name)
 		canonical = nw
 	}
+	// A name create accepts has no live watch, so any readings under it
+	// are an older watch's: one deleted or renamed by hand in config.yaml
+	// (the web UI's delete drops them itself). Usually no rows: one index
+	// seek.
+	s.dropReadings(name)
 	startReason := ""
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
 		// The watch is already persisted to config.yaml (the redirect below
@@ -1619,7 +1624,7 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 	}
 	// A gated watch reads its gate from the same frame (gate.go); a closed
 	// gate is a skip whatever the value box says.
-	if res.Gate = s.testGate(r.Context(), r, wc, img, engName, prep); res.Gate != nil && res.Gate.Read && !res.Gate.Open {
+	if res.Gate = s.testGate(r.Context(), r, wc, img, engName, letters, prep); res.Gate != nil && res.Gate.Read && !res.Gate.Open {
 		res.Verdict, res.GateClosed = closedVerdict(res.Gate), true
 	}
 	s.render(w, "testresult.html", res)
@@ -2259,7 +2264,32 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	s.sup.Stop(name)
 	s.reg.Drop(name)
 	s.sup.Drift.Forget(name)
+	// The dialog said the reading history is discarded: after Stop (which
+	// waits for the run to end, so nothing records under the name now)
+	// its rows go, or a watch created later under the same name would
+	// export them in its history.csv. In chunks, so other watches'
+	// readings wait a moment at most, and before the redirect, so the
+	// promise holds when the list comes back.
+	s.dropReadings(name)
 	s.notifyConfigChanged()
 	s.setFlash(w, r, "deleted", name, "")
 	http.Redirect(w, r, s.base(r)+"/", http.StatusSeeOther)
+}
+
+// dropReadings deletes the readings the history database holds under
+// name (history.Store.DropReadings), and logs how many went. Nothing
+// without a database.
+func (s *Server) dropReadings(name string) {
+	store := s.sup.History()
+	if store == nil {
+		return
+	}
+	n, err := store.DropReadings(name)
+	if err != nil {
+		s.logf("watch %s: couldn't drop its %d-row reading history: %v", name, n, err)
+		return
+	}
+	if n > 0 {
+		s.logf("watch %s: dropped its reading history (%d rows)", name, n)
+	}
 }

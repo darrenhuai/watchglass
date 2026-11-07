@@ -518,10 +518,23 @@ func (c *Config) Validate() error {
 		if !validEngines[w.Engine] {
 			return fmt.Errorf("watch %q: unknown engine %q (expected tesseract, sevenseg or rapidocr)", w.Name, w.Engine)
 		}
+		// pixel_change reads no text, so letters would do nothing there
+		// (the web form drops it for that type). Checked before the engine:
+		// on a pixel_change watch the engine is not what is wrong, and the
+		// engine message would send the user to a second refusal.
+		if w.Letters && w.Trigger.Type == "pixel_change" {
+			return fmt.Errorf("watch %q: letters only applies to watches that read text or digits, not pixel_change", w.Name)
+		}
 		// Like unit on a non-numeric watch: set on another engine it would
 		// be silently ignored, which reads as "set but not working".
 		if w.Letters && w.Engine != "sevenseg" {
 			return fmt.Errorf("watch %q: letters only applies to engine sevenseg", w.Name)
+		}
+		// move_alert is an alert the position check raises: with the check
+		// off it could never be sent, which would read as set but not
+		// working. Neither setting existed before v0.1.13.
+		if w.MoveAlert && w.CheckMoves != nil && !*w.CheckMoves {
+			return fmt.Errorf("watch %q: move_alert needs check_moves on: it alerts when the check sees a move", w.Name)
 		}
 		if nonFinite(w.Trigger.Threshold) {
 			return fmt.Errorf("watch %q: trigger threshold must be finite", w.Name)

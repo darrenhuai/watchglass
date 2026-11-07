@@ -1338,15 +1338,18 @@
     });
   }
 
-  // The Live panel. The /live fragment is three blocks (see live.html):
+  // The Live panel. The /live fragment is four blocks (see live.html):
   // .live-drift (the camera-moved warning and its buttons), .live-status
-  // (the stale/stopped badge + latest readout) and .strip (the
-  // filmstrip). The first two are swapped in only when their markup
-  // changed; the strip is reconciled frame by frame (syncStrip), so a user
-  // scrolled back through older crops, or focused on the strip, keeps
-  // their place. The fragment's data-state also drives the header's
-  // status pill, so a watch that stops or errors underneath an open page
-  // is reflected there too.
+  // (the stale/stopped badge + latest readout), .live-actions (the value
+  // line with a counter's accept form, and the delivery line with its
+  // links) and .strip (the filmstrip). The first three are swapped in
+  // only when their own markup changed, so a button or link a user has
+  // tabbed to keeps its focus while the readout ticks; the strip is
+  // reconciled frame by frame (syncStrip), so a user scrolled back
+  // through older crops, or focused on the strip, keeps their place. The
+  // fragment's data-state also drives the header's status pill, so a
+  // watch that stops or errors underneath an open page is reflected
+  // there too.
   //
   // Neither container is a live region: the readout's timestamp changes on
   // every reading, and an aria-atomic region re-read the whole panel each
@@ -1362,6 +1365,7 @@
   // session. None of those is ever inserted as markup.
   var liveStatus = document.getElementById("live-status");
   var liveDrift = document.getElementById("live-drift");
+  var liveActions = document.getElementById("live-actions");
   var liveStrip = document.getElementById("live-strip");
   var livePanel = document.getElementById("live");
   var liveNotice = document.getElementById("live-notice");
@@ -1670,23 +1674,53 @@
     var drift = tpl.content.querySelector(".live-drift");
     var driftHTML = drift ? drift.innerHTML : "";
     if (liveDrift && driftHTML !== lastDrift) {
-      var focused = document.activeElement;
-      var focusForm = focused && liveDrift.contains(focused) && focused.form ? focused.form.getAttribute("action") : null;
-      if (drift) localizeTimes(drift);
-      liveDrift.innerHTML = drift ? drift.innerHTML : "";
+      swapKeepingFocus(liveDrift, drift);
       lastDrift = driftHTML;
-      if (focusForm !== null) {
-        var forms = liveDrift.querySelectorAll("form");
-        for (var fi = 0; fi < forms.length; fi++) {
-          var btn = forms[fi].getAttribute("action") === focusForm ? forms[fi].querySelector("button") : null;
-          if (btn) { btn.focus(); break; }
-        }
-      }
+    }
+    // The value line with a counter's accept form, and the delivery line
+    // with its links: the same treatment. While a value is held, the
+    // block's markup doesn't change from one reading to the next, so the
+    // accept button is never replaced; when the held value changes, the
+    // new button gets the focus the old one had.
+    var actions = tpl.content.querySelector(".live-actions");
+    var actionsHTML = actions ? actions.innerHTML : "";
+    if (liveActions && actionsHTML !== lastActions) {
+      if (actions) updateAges(actions);
+      swapKeepingFocus(liveActions, actions);
+      lastActions = actionsHTML;
     }
     syncStrip(tpl.content.querySelector(".strip"));
     updateStatus(ds.state, ds.summary, ds.message, ds.hint);
   }
-  var lastStatus = null, lastDrift = null;
+  // swapKeepingFocus replaces container's markup with block's (empty when
+  // the fragment has no such block). A button focused inside it gets its
+  // focus back on the button of the form with the same action; a link, on
+  // the link with the same href. Without a match (the form is gone: the
+  // hold was accepted) focus falls to the body, as it did before.
+  function swapKeepingFocus(container, block) {
+    var focused = document.activeElement;
+    var inside = focused && focused !== document.body && container.contains(focused);
+    var formAction = inside && focused.form ? focused.form.getAttribute("action") : null;
+    var href = inside && !focused.form && focused.getAttribute ? focused.getAttribute("href") : null;
+    if (block) localizeTimes(block);
+    container.innerHTML = block ? block.innerHTML : "";
+    var again = null;
+    if (formAction !== null) {
+      var forms = container.querySelectorAll("form");
+      for (var fi = 0; fi < forms.length && !again; fi++) {
+        if (forms[fi].getAttribute("action") === formAction) again = forms[fi].querySelector("button");
+      }
+    } else if (href !== null) {
+      var links = container.querySelectorAll("a[href]");
+      for (var li = 0; li < links.length && !again; li++) {
+        if (links[li].getAttribute("href") === href) again = links[li];
+      }
+    }
+    if (again) {
+      try { again.focus({ preventScroll: true }); } catch (e) { again.focus(); }
+    }
+  }
+  var lastStatus = null, lastDrift = null, lastActions = null;
   var liveURL = base + "/watch/" + encodeURIComponent(name) + "/live";
   function schedulePoll() {
     clearTimeout(liveTimer);
@@ -1731,7 +1765,7 @@
   // An unchanged status is never re-swapped, so a stale badge's age is
   // brought up to date here. It is aria-hidden and only written when the
   // wording changes (at most once a minute).
-  setInterval(function () { updateAges(liveStatus); }, 30000);
+  setInterval(function () { updateAges(liveStatus); if (liveActions) updateAges(liveActions); }, 30000);
 
   // should_fix 1: the trigger fieldset used to show every field for every
   // Type at once, with no indication of which fields a given Type actually

@@ -321,7 +321,9 @@ func (p *Publisher) entities(w config.Watch, slug string) []discoveryEntity {
 	if hasEntity(w, "motion") {
 		out = append(out, discoveryEntity{"binary_sensor", "motion", motion})
 	}
-	out = append(out, discoveryEntity{"camera", "snapshot", camera})
+	if hasEntity(w, "snapshot") {
+		out = append(out, discoveryEntity{"camera", "snapshot", camera})
+	}
 	if hasEntity(w, "value") {
 		value := common("value", "Value")
 		value["state_topic"] = base + "/value"
@@ -345,16 +347,18 @@ var optionalEntities = []struct {
 }{
 	{"sensor", "value", true},
 	{"binary_sensor", "motion", false},
+	{"camera", "snapshot", true},
 }
 
 // hasEntity reports whether watch w has the entity object: a value only
-// on a watch with a number, and motion, which pulses when the trigger
-// fires, not on a value watch, which never fires.
+// on a watch with a number; motion, which pulses when the trigger fires,
+// and the snapshot camera, which shows the frame it fired on, not on a
+// value watch, which never fires (its camera would stay empty for good).
 func hasEntity(w config.Watch, object string) bool {
 	switch object {
 	case "value":
 		return config.HasValue(w.Trigger.Type)
-	case "motion":
+	case "motion", "snapshot":
 		return w.Trigger.Type != "value"
 	}
 	return true
@@ -818,9 +822,9 @@ func (p *Publisher) retireOwner(key string, rec ownerRecord) {
 
 // publishDiscovery sends one watch's entity configs. An entity the watch
 // doesn't have (hasEntity), such as a value entity on a watch without a
-// number or motion on a value watch, is cleared if an earlier type left
-// it (in this run or, once per run, possibly an earlier one), with its
-// retained state.
+// number or motion and the snapshot camera on a value watch, is cleared
+// if an earlier type left it (in this run or, once per run, possibly an
+// earlier one), with its retained state (the camera's last picture).
 func (p *Publisher) publishDiscovery(w config.Watch, slug string) {
 	for _, e := range p.entities(w, slug) {
 		raw, err := json.Marshal(e.payload)

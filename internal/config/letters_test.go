@@ -43,6 +43,34 @@ func TestLettersLoadsAndValidates(t *testing.T) {
 			t.Errorf("engine %q with letters: err = %v", engine, err)
 		}
 	}
+	// A pixel_change watch reads no text, so letters would do nothing on
+	// it either, whatever the engine says. The web form drops it for that
+	// type; a file that sets it is refused.
+	c := &Config{Watches: []Watch{{
+		Name: "a", Source: "http://x", Region: Region{W: 1, H: 1}, Engine: "sevenseg", Letters: true,
+		Trigger: Trigger{Type: "pixel_change", Threshold: 5},
+	}}}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), `watch "a": letters only applies to watches that read text or digits, not pixel_change`) {
+		t.Errorf("letters on pixel_change: err = %v", err)
+	}
+	c.Watches[0].Letters = false
+	if err := c.Validate(); err != nil {
+		t.Errorf("pixel_change on sevenseg without letters: %v", err)
+	}
+	// With another engine (or none) the trigger type is still what is
+	// wrong: the refusal names pixel_change, not the engine, or a user who
+	// switched to sevenseg as told would only be refused a second time.
+	for _, engine := range []string{"", "tesseract", "rapidocr"} {
+		c := &Config{Watches: []Watch{{
+			Name: "a", Source: "http://x", Region: Region{W: 1, H: 1}, Engine: engine, Letters: true,
+			Trigger: Trigger{Type: "pixel_change", Threshold: 5},
+		}}}
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "not pixel_change") {
+			t.Errorf("letters on pixel_change with engine %q: err = %v; want the pixel_change refusal", engine, err)
+		}
+	}
 }
 
 // Setting Letters writes one letters: line into the file and nothing else
