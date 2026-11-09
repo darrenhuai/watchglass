@@ -517,4 +517,56 @@ func (s *Store) Prune(before time.Time) (int64, error) {
 	return res.RowsAffected()
 }
 
+// dropChunk is how many of a watch's readings DropReadings deletes in one
+// statement. The store has one connection, so every other watch's Record
+// and every page that reads the database wait for each statement: a
+// 30-day history at 2 s is about 1.3M rows, and one DELETE of those took
+// seconds. Chunks keep each wait short.
+const dropChunk = 5000
+
+// DropReadings deletes the readings of watch recorded up to now, in
+// chunks (dropChunk), and returns how many rows went. It is for a watch
+// that was deleted, whose readings would otherwise come back in the
+// history of a new watch created under the same name; the delete dialog
+// says the history is discarded. Only rows that exist when it starts
+// go: a watch started under the same name while it runs keeps its own.
+// Like Prune, it writes nothing where the database can't be written.
+func (s *Store) DropReadings(watch string) (int64, error) {
+	if s.writeErr != nil {
+		return 0, nil
+	}
+	var ceiling sql.NullInt64
+	if err := s.db.QueryRow(`SELECT max(id) FROM readings WHERE watch = ?`, watch).Scan(&ceiling); err != nil {
+		return 0, err
+	}
+	if !ceiling.Valid {
+		return 0, nil
+	}
+	return s.dropUpTo(watch, ceiling.Int64)
+}
+
+// dropUpTo deletes watch's readings with an id up to ceiling, a chunk at
+// a time, and returns how many went. DropReadings reads the ceiling and
+// calls it; the test for rows recorded after the ceiling calls it with
+// one it read itself.
+func (s *Store) dropUpTo(watch string, ceiling int64) (int64, error) {
+	var gone int64
+	for {
+		res, err := s.db.Exec(`DELETE FROM readings WHERE id IN (
+			SELECT id FROM readings WHERE watch = ? AND id <= ? ORDER BY id LIMIT ?)`,
+			watch, ceiling, dropChunk)
+		if err != nil {
+			return gone, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return gone, err
+		}
+		gone += n
+		if n < dropChunk {
+			return gone, nil
+		}
+	}
+}
+
 func (s *Store) Close() error { return s.db.Close() }

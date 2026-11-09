@@ -1,7 +1,11 @@
-{{/* Three top-level blocks on purpose: app.js's poll swaps .live-drift
-     and .live-status in, each only when its own markup changed, and
-     reconciles .strip frame by frame (data-key), so a scrolled or focused
-     filmstrip keeps its place and its images. Nothing here is a live region: app.js announces real changes
+{{/* Four top-level blocks on purpose: app.js's poll swaps .live-drift,
+     .live-status and .live-actions in, each only when its own markup
+     changed, and reconciles .strip frame by frame (data-key), so a
+     scrolled or focused filmstrip keeps its place and its images.
+     .live-status changes with every reading; .live-actions holds the
+     value line with the counter's accept form and the delivery line with
+     its links, which a user may be about to press, so it is left alone
+     while the readout ticks. Nothing here is a live region: app.js announces real changes
      (a state change, a new fire) through #live-announce in detail.html,
      never a timestamp that moved. data-state/data-summary/data-hint/data-message keep
      the page header's status pill and error line in step without a reload;
@@ -66,6 +70,14 @@
      for a frame or a few (the value was skipped), or shut long enough to
      say so plainly. */}}
 {{with .Gate}}<p class="gate-status{{if .Long}} gate-status-long{{else if not .Open}} gate-status-closed{{end}}"><span class="gate-swatch" aria-hidden="true"></span><span>{{.Text}}{{if and (not .Open) (not .Long) $.Recent}} The latest reading above is from the last open frame.{{end}}</span></p>{{end}}
+</div>
+{{/* Its own block, apart from .live-status, which app.js swaps on every
+     reading: the accept button lost its focus within a poll or two, and
+     so did the delivery line's links. This block changes only when the
+     value, the hold or the delivery changes, and when it does app.js
+     gives focus back to the button of the form with the same action, or
+     the link with the same href. */}}
+<div class="live-actions">
 {{/* The number a numeric or value watch publishes (valueFor in meter.go),
      and what a counter is holding back, with the accept button for a
      lower value after a meter was replaced. */}}

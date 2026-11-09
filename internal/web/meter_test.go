@@ -317,6 +317,10 @@ func TestLiveShowsHeldValueAndAccepts(t *testing.T) {
 			t.Errorf("live fragment missing %q:\n%s", want, body)
 		}
 	}
+	// The accept form is not inside .live-status, which app.js replaces on
+	// every reading (the button lost its focus within a poll or two): it
+	// is in .live-actions, a block of its own after it.
+	assertOutsideLiveStatus(t, body, `class="accept-form"`)
 	if strings.Contains(body, "No notification URLs") {
 		t.Error("a value watch never fires, so it doesn't ask for notify URLs")
 	}
@@ -426,11 +430,17 @@ func TestValueWatchForm(t *testing.T) {
 	if !w.Counter || w.MaxRise != 50 || w.Unit != "pulses" || w.Trigger.Op != "" || w.Trigger.Threshold != 0 {
 		t.Errorf("saved %+v", w)
 	}
-	// Max rise without Counter is refused under its field.
+	// Unticking Counter hides Max rise on the page, and the hidden field
+	// still posts: the save drops it instead of refusing over a field the
+	// user can't see (TestNonCounterSaveDropsMaxRise has the other ways
+	// a watch stops being a counter).
 	form.Del("counter")
 	resp, body = postForm(t, s.Handler(), "/watch/meter/save", form)
-	if resp.StatusCode == http.StatusSeeOther || !strings.Contains(body, "Max rise only applies to a counter: tick Counter, or leave it empty.") {
-		t.Errorf("max rise without counter: %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("max rise without counter was refused: %d %s", resp.StatusCode, body)
+	}
+	if w, _ := s.findWatch("meter"); w.Counter || w.MaxRise != 0 {
+		t.Errorf("after unticking Counter: %+v, want no counter and no max_rise", w)
 	}
 	if v := verdictFor(config.Trigger{Type: "value"}, "tesseract", "Total 0001234.5 kWh", false, nil); v.State != "met" || v.Title != "Value read" || !strings.HasPrefix(v.Detail, "The value is 1234.5.") {
 		t.Errorf("Test verdict = %+v", v)

@@ -2119,7 +2119,7 @@ fieldset > .field-error { margin-top: var(--space-2); }
   cursor: pointer;
 }
 .link-button:hover { color: var(--accent); text-decoration-color: var(--accent-dim); }
-#live.is-offline #live-drift, #live.is-offline #live-status, #live.is-offline #live-strip { opacity: 0.5; transition: opacity var(--dur-fast) var(--ease-out); }
+#live.is-offline #live-drift, #live.is-offline #live-status, #live.is-offline #live-actions, #live.is-offline #live-strip { opacity: 0.5; transition: opacity var(--dur-fast) var(--ease-out); }
 /* The watch was deleted underneath the page (app.js retire): the frame
    and its region no longer mean anything, and Test/Edit region/Save are
    disabled. */
@@ -2144,7 +2144,7 @@ fieldset > .field-error { margin-top: var(--space-2); }
 /* The line is usually the panel's last paragraph, where `.panel p:last-child`
    zeroes the margin and left it 4px off the strip. Restated with the id so
    it keeps a 16px step above the frames. */
-#live-status > .delivery { margin-bottom: var(--space-4); }
+#live-actions > .delivery { margin-bottom: var(--space-4); }
 .delivery .mono { font-size: var(--fs-sm); }
 .delivery a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-control); text-underline-offset: 2px; }
 .delivery a:hover { color: var(--accent); text-decoration-color: var(--accent-dim); }

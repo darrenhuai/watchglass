@@ -48,12 +48,13 @@ func restoreWindow(w config.Watch) time.Duration {
 }
 
 // Fingerprint identifies the question a watch asks: what it looks at
-// (source, region, engine, preprocess) and what it looks for (trigger type,
-// pattern, op, threshold). Saved trigger state is only restored under the
-// same fingerprint, so editing any of those starts the watch fresh, and
-// editing anything else (notify URLs, interval, confirm, cooldown, headers,
-// the Home Assistant unit, counter and max_rise, the camera's password, a field the trigger type
-// doesn't read, another spelling of the same preprocess) does not.
+// (source, region, gate, engine, letters, preprocess) and what it looks
+// for (trigger type, pattern, op, threshold). Saved trigger state is only
+// restored under the same fingerprint, so editing any of those starts the
+// watch fresh, and editing anything else (notify URLs, interval, confirm,
+// cooldown, headers, the Home Assistant unit, counter and max_rise, the
+// camera's password, a field the trigger type doesn't read, another
+// spelling of the same preprocess) does not.
 //
 // It hashes the whole watch with the fields that don't matter cleared,
 // rather than listing the ones that do, so a field added to config.Watch
@@ -100,7 +101,7 @@ func Fingerprint(w config.Watch) string {
 	// over from another type.
 	switch w.Trigger.Type {
 	case "pixel_change":
-		w.Engine, w.Preprocess = "", config.Preprocess{}
+		w.Engine, w.Letters, w.Preprocess = "", false, config.Preprocess{}
 		w.Trigger.Pattern, w.Trigger.Op = "", ""
 	case "ocr_match", "value":
 		w.Trigger.Op, w.Trigger.Threshold = "", 0

@@ -110,11 +110,25 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var moved config.Region
+	var movedGate *config.Region
 	err := s.mutateConfig(func(c *config.Config) error {
 		for i := range c.Watches {
 			if c.Watches[i].Name == name {
 				moved = drift.Shifted(c.Watches[i].Region, st)
 				c.Watches[i].Region = moved
+				// The gate box sits on the same display, so it moved by
+				// the same offset. Shifted on a copy: mutateConfig copies
+				// the Watches slice, not the gate it points to, which the
+				// live config and the running watch share (checkGate
+				// copies it for the same reason). A write through the
+				// pointer would move the running watch's gate before the
+				// save, and leave it moved if the save failed.
+				if g := c.Watches[i].Gate; g != nil {
+					ng := *g
+					ng.Region = drift.Shifted(g.Region, st)
+					c.Watches[i].Gate = &ng
+					movedGate = &ng.Region
+				}
 				return nil
 			}
 		}
@@ -139,7 +153,7 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 	s.reg.DropSamples(name)
 	s.sup.Drift.Retake(name)
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
-		s.logf("ERROR: move box %s: saved, but restart failed: %v — the watch is now stopped", name, err)
+		s.logf("ERROR: move box %s: saved, but restart failed: %v. The watch is now stopped.", name, err)
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
 			Title:   "Moved the box, but the watch didn't restart",
 			Message: "The new box is in " + s.configFile() + ", but " + name + " is stopped until you fix this and save again.",
@@ -149,8 +163,14 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notifyConfigChanged()
-	s.logf("watch %s: moved its box %s (now x=%g y=%g) and saved it", name, drift.Offset(st.DX, st.DY), moved.X, moved.Y)
-	s.setFlash(w, r, "drift-moved", drift.Offset(st.DX, st.DY), "")
+	if movedGate != nil {
+		s.logf("watch %s: moved its box %s (now x=%g y=%g) and its gate box with it (now x=%g y=%g) and saved both",
+			name, drift.Offset(st.DX, st.DY), moved.X, moved.Y, movedGate.X, movedGate.Y)
+		s.setFlash(w, r, "drift-moved-gate", drift.Offset(st.DX, st.DY), "")
+	} else {
+		s.logf("watch %s: moved its box %s (now x=%g y=%g) and saved it", name, drift.Offset(st.DX, st.DY), moved.X, moved.Y)
+		s.setFlash(w, r, "drift-moved", drift.Offset(st.DX, st.DY), "")
+	}
 	http.Redirect(w, r, watchURL(s.base(r), name, ""), http.StatusSeeOther)
 }
 

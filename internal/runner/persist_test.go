@@ -743,8 +743,12 @@ func TestFingerprint(t *testing.T) {
 		"grayscale":  func(w *config.Watch) { w.Preprocess.Grayscale = true },
 		"rotate":     func(w *config.Watch) { w.Preprocess.Rotate = 90 },
 		"rotate 270": func(w *config.Watch) { w.Preprocess.Rotate = 270 },
-		"type":       func(w *config.Watch) { w.Trigger.Type = "ocr_changed" },
-		"pattern":    func(w *config.Watch) { w.Trigger.Pattern = "(?i)complete" },
+		// Letters changes what the seven-segment decoder reads (E4 for ?4),
+		// so turning it on or off starts the watch fresh.
+		"sevenseg":         func(w *config.Watch) { w.Engine = "sevenseg" },
+		"sevenseg letters": func(w *config.Watch) { w.Engine, w.Letters = "sevenseg", true },
+		"type":             func(w *config.Watch) { w.Trigger.Type = "ocr_changed" },
+		"pattern":          func(w *config.Watch) { w.Trigger.Pattern = "(?i)complete" },
 		"numeric op": func(w *config.Watch) {
 			w.Trigger = config.Trigger{Type: "numeric", Op: "lt", Threshold: 25}
 		},
@@ -782,6 +786,9 @@ func TestFingerprint(t *testing.T) {
 		{"pixel_change engine", config.Trigger{Type: "pixel_change", Threshold: 5}, func(w *config.Watch) { w.Engine = "sevenseg" }},
 		{"pixel_change preprocess", config.Trigger{Type: "pixel_change", Threshold: 5}, func(w *config.Watch) { w.Preprocess.Invert = true }},
 		{"pixel_change rotate", config.Trigger{Type: "pixel_change", Threshold: 5}, func(w *config.Watch) { w.Preprocess.Rotate = 90 }},
+		// The docs say pixel_change reads none of engine, letters and
+		// preprocess, so letters left on from a sevenseg type ask nothing.
+		{"pixel_change letters", config.Trigger{Type: "pixel_change", Threshold: 5}, func(w *config.Watch) { w.Engine, w.Letters = "sevenseg", true }},
 		{"pixel_change pattern", config.Trigger{Type: "pixel_change", Threshold: 5}, func(w *config.Watch) { w.Trigger.Pattern = "x" }},
 		{"ocr_changed pattern", config.Trigger{Type: "ocr_changed"}, func(w *config.Watch) { w.Trigger.Pattern = "x" }},
 		{"ocr_changed threshold", config.Trigger{Type: "ocr_changed"}, func(w *config.Watch) { w.Trigger.Threshold = 9 }},
