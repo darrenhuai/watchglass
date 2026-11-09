@@ -86,27 +86,10 @@ changelog:
       - "^chore"
       - "^test"
       - "^docs"
-  groups:
-    - title: Features
-      regexp: '^feat'
-      order: 0
-    - title: Fixes
-      regexp: '^fix'
-      order: 1
-    - title: UI
-      regexp: '^ui'
-      order: 2
-    - title: Other changes
-      order: 999
 release:
   draft: false
   prerelease: auto
   header: |
-    ## Highlights
-
-    <!-- Replace this line with two or three highlights before tagging. -->
-    The changes are listed below by kind.
-
     ## Try it
 
     No camera needed, the demo runs two built-in fake cameras:
