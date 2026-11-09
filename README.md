@@ -59,7 +59,7 @@ The Home Assistant add-on, `docker run`, systemd, [checksums](docs/install.md#ch
 
 1. Under **Add your first watch**, enter a name and your camera's snapshot or RTSP URL. The [camera URL cookbook](docs/recipes/camera-urls.md) lists them by brand.
 2. On the watch's page, drag a box over what you care about and press **Test this region**.
-3. Pick a trigger preset: **Status text**, **Digit display** or **Any change**. For text, set a pattern such as `(?i)print complete`.
+3. Pick a preset: **Status text**, **Digit display**, **Any change** or **Meter or logger**. For text, set a pattern such as `(?i)print complete`.
 4. Subscribe to a topic of your own in the [ntfy app](https://ntfy.sh), paste `ntfy://ntfy.sh/<your-topic>` into Notify, press **Send test notification**, then **Save & restart watch**.
 
 Other services take the URL forms in [docs/notifications.md](docs/notifications.md).
@@ -94,7 +94,7 @@ A device's own port, radio or API beats any camera:
 | Questions about what a camera sees | [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) |
 | Digits, status text or fault codes on a screen, with alerts | watchglass |
 
-watchglass reads lit digits best. On reflective LCDs, which most utility meters have, it got 8 of 28 readings from real photos right, and it has no meter-total sensor for the Energy dashboard. Not for life-safety or medical devices.
+watchglass reads lit digits best. On reflective LCDs, which most utility meters have, it read 16 of 28 real photos right, so press **Test this region** before a meter goes on the [Energy dashboard](docs/recipes/meter-energy-dashboard.md). Not for life-safety or medical devices.
 
 ## Documentation
 

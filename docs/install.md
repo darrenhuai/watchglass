@@ -107,7 +107,7 @@ It prints `watchglass_linux_amd64.tar.gz: OK` for the archive you have and skips
 (Get-FileHash watchglass_windows_amd64.zip).Hash -eq (-split (Select-String -SimpleMatch watchglass_windows_amd64.zip checksums.txt).Line)[0]
 ```
 
-**Windows.** Double-click `watchglass.exe`. It creates `config.yaml` next to itself and opens the web UI in your browser; closing its window stops it. Double-click it again while it runs and it just opens the browser. If Windows says "Windows protected your PC", that's because the exe isn't code-signed: click **More info → Run anyway**. From a terminal, stop it with Ctrl+C. Task Manager and `taskkill /F` end it without a clean shutdown (the history database and the MQTT "offline" message aren't closed properly).
+**Windows.** Double-click `watchglass.exe`. It creates `config.yaml` next to itself and opens the web UI in your browser; closing its window stops it. Double-click it again while it runs and it just opens the browser. If Windows says "Windows protected your PC", that's because the exe isn't code-signed: click **More info → Run anyway**. From a terminal, stop it with Ctrl+C. `taskkill /PID <pid>` without /F also stops it cleanly. Task Manager and `taskkill /F` end it at once. Nothing it has saved is lost, and an alert it was still sending goes out again after the next start.
 
 **macOS.** A binary downloaded with a browser is quarantined and macOS refuses to open it. `curl` downloads aren't. To clear the flag: `xattr -d com.apple.quarantine ./watchglass`.
 
@@ -193,6 +193,8 @@ systemctl start watchglass
 ```
 
 With `go install`, run the same `go install` line again.
+
+**Going back to an older version.** Put back the `config.yaml` you had before you updated (keep a copy of it when you update). An older version doesn't know the newer settings: it refuses some and ignores the rest without a word. The versions before the `value` watch refuse that watch type and the newer device classes and units, and ignore `gate`, `letters`, `counter` and `max_rise`, so a gated meter reads every register, a counter becomes a plain measurement in Home Assistant, and a letters watch reads `?` again and stops matching. The history database works with both versions.
 
 ## Command-line flags
 

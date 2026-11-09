@@ -1,6 +1,6 @@
 # Home Assistant
 
-watchglass talks to Home Assistant over MQTT, using HA's [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Add an `mqtt:` block to `config.yaml` and every watch shows up in HA as a device, with nothing to configure on the HA side. This page was last checked against Home Assistant 2026.10.0 with a Mosquitto broker.
+watchglass talks to Home Assistant over MQTT, using HA's [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Add an `mqtt:` block to `config.yaml` and every watch shows up in HA as a device, with nothing to configure on the HA side. This page was last checked against Home Assistant 2026.11.0 with a Mosquitto broker.
 
 ```yaml
 mqtt:
@@ -31,7 +31,7 @@ Each watch becomes a device named `watchglass <watch name>` with these entities:
 | Value | sensor | `numeric` and `value` watches only: the number, which HA can graph and keep statistics for. |
 | Health | binary sensor (connectivity) | Online while frames are read, offline once the watch counts as down. Online from the first frame read. |
 | Motion | binary sensor (motion) | On for 30 seconds each time the trigger fires. A `value` watch never fires, so it has none. |
-| Snapshot | camera | The cropped region from the last fire, turned upright if the watch uses `rotate`. Empty until the watch first fires. |
+| Snapshot | camera | The cropped region from the last fire, turned upright if the watch uses `rotate`. Empty until the watch first fires. A `value` watch never fires, so it has none. |
 
 HA puts the device name in front, so the Value of a watch called `boiler` is "watchglass boiler Value", with the entity ID `sensor.watchglass_boiler_value`.
 
@@ -102,7 +102,7 @@ A water meter goes under **Water consumption** with `device_class: water`, and a
 
 A counter never sends HA a lower value, and a rise above `max_rise` only after the readings agree on it ([rise limit](configuration.md#rise-limit)), so one misread frame can't add a year's energy to the dashboard. **After replacing a meter**, the new one starts low and the watch holds that back: press **Accept** under the held value on the watch's page. HA then sees the total drop, takes it as a new meter (that is what `total_increasing` means) and goes on adding from there; the energy used before stays in the statistics. HA counts the new meter from zero, so whatever it shows when you accept it is added once as used.
 
-**If a wrong high value got through** (a counter without `max_rise`, or a misread that lasted longer than the readings the limit needs), every right reading after it is lower, so the watch holds them all back. Accept the right value on the watch's page, then open **Developer tools → Statistics** in HA, find the watch's Value and adjust the sum at the spike: HA counts the accepted value from zero as a new meter, so without that the whole meter total, thousands of kWh, lands on the dashboard once. Give every meter a `max_rise` so this doesn't happen.
+**If a wrong high value got through** (a counter without `max_rise`, or a misread that lasted longer than the readings the limit needs), every right reading after it is lower, so the watch holds them all back. Accept the right value on the watch's page, then open **Statistics** in HA ([Settings → Tools → Statistics](https://my.home-assistant.io/redirect/developer_statistics/); **Developer tools → Statistics** on Home Assistant 2026.7 and older), find the watch's Value and adjust the sum at the spike: HA counts the accepted value from zero as a new meter, so without that the whole meter total, thousands of kWh, lands on the dashboard once. Give every meter a `max_rise` so this doesn't happen.
 
 ## Is it connected?
 
