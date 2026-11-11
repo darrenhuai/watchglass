@@ -73,7 +73,8 @@ const (
 	// else for a few minutes (a menu, a boot screen) while its box still
 	// reads is not a camera pointed elsewhere. One stray clean reading
 	// doesn't count: the seven-segment decoder reads a lone "7" in a
-	// covered lens's noise now and then.
+	// covered lens's noise now and then. A frame a gate skips doesn't
+	// break a run, and the whole run must come after the loss started.
 	lostAfter  = 5 * time.Minute
 	lostChecks = 5
 	readRun    = 3
@@ -113,7 +114,8 @@ type Status struct {
 
 // Read is what a poll's reading was like, for the check: a clean one
 // (text with no unsure digit), a bad one (nothing read, or unsure), or
-// none (pixel_change watches read nothing).
+// none (pixel_change watches read nothing, and a gated watch reads
+// nothing on a frame its gate skips).
 type Read int
 
 const (
@@ -365,11 +367,17 @@ func (t *Tracker) Status() Status { return t.st }
 // checks the position when a check is due. It returns the news, if any.
 func (t *Tracker) Observe(img image.Image, at time.Time, rd Read) (Change, bool) {
 	fw, fh := img.Bounds().Dx(), img.Bounds().Dy()
-	if rd == ReadClean {
+	// A bad reading ends the run of clean readings. A poll with no reading
+	// to go by (ReadNone: a frame a gate skipped) says nothing about the
+	// box either way, so the run counts across it: a gated watch whose
+	// value reads cleanly every time its gate opens has the same way out
+	// of the lost rule as a watch with no gate.
+	switch rd {
+	case ReadClean:
 		if t.cleanRun++; t.cleanRun >= readRun {
 			t.lastClean = at
 		}
-	} else {
+	case ReadBad:
 		t.cleanRun = 0
 	}
 	if t.board.takeRetake(t.name) {
@@ -491,10 +499,15 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 	if !found {
 		t.win = t.win[:0]
 		if t.lostSince.IsZero() {
-			t.lostSince, t.lostN = at, 0
+			// The run of clean readings that keeps the watch from being
+			// lost has to be made after this: on a gated watch the run
+			// from before would carry across the closed polls, and one
+			// stray clean reading in a covered lens's noise would finish
+			// it.
+			t.lostSince, t.lostN, t.cleanRun = at, 0, 0
 		}
 		t.lostN++
-		if t.st.State != Lost && t.lostN >= lostChecks && at.Sub(t.lostSince) >= lostAfter && t.lastClean.Before(t.lostSince) {
+		if t.st.State != Lost && t.lostN >= lostChecks && at.Sub(t.lostSince) >= lostAfter && !t.lastClean.After(t.lostSince) {
 			st := Status{State: Lost, FrameW: fw, FrameH: fh, Since: t.lostSince}
 			t.before = t.st
 			t.logf("watch %s: the picture around its box hasn't been in the frame since %s: is the camera covered or pointed elsewhere?", t.name, t.lostSince.Format("15:04:05"))

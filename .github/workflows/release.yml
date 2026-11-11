@@ -2,6 +2,10 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # A rehearsal: "gh workflow run release.yml --ref master" builds every
+  # archive with goreleaser on the real runner and publishes nothing
+  # (--snapshot), so a broken action or runner shows before a tag exists.
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -17,6 +21,11 @@ jobs:
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean ${{ github.event_name == 'workflow_dispatch' && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The rehearsal ends by running the Linux binary it built, so its log
+      # shows the version goreleaser stamped in. The build's id is "linux"
+      # (.goreleaser.yaml), so the folder is dist/linux_linux_amd64_v1.
+      - if: github.event_name == 'workflow_dispatch'
+        run: ls -la dist/ && dist/*linux_amd64*/watchglass -version
