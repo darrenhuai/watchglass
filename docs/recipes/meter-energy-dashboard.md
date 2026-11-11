@@ -38,7 +38,7 @@ On the sample, **Test this region** reads `000000` and says the value is 0.
 - `type: value` records the number and never sends an alert. If you also want an alert, say above a daily figure, add a second watch with `type: numeric` on the same box.
 - `device_class: energy` with `unit: kWh` makes the watch a counter and its Home Assistant sensor `total_increasing`, which the Energy dashboard takes. For a water meter use `device_class: water` and `unit: m³` (or `L`); for gas, `device_class: gas`.
 - `confirm: 3`: the value is the middle of the last five numbers read, so one or two misread frames never show.
-- `max_rise: 5`: the most the total can go up between two readings, in kWh. A house uses a few kWh an hour at most, so a rise of more than 5 in 30 seconds is a misread digit, not energy. It is held until five readings in a row agree on it, so a real jump after the camera was off still gets through. Pick a number well above the most your meter moves between two polls.
+- `max_rise: 5`: the most the total can go up between two readings, in kWh. A house uses a few kWh an hour at most, so a rise of more than 5 in 30 seconds is a misread digit, not energy. It is held until five readings in a row agree on it, so a real jump after the camera was off still gets through. A rise more than 4 × `max_rise` in one 30 s poll is too fast for a house and is held until you accept it on the watch page: a misread that stays on the glass never gets through. Pick a number well above the most your meter moves between two polls. If you poll slowly, it has to cover the most the house can use in one interval: polled once an hour with an electric car charging, use `max_rise: 25`.
 - Leave out the meter's other fields: the `1.8.0` register name, the `kWh` label and the arrows. A meter that cycles between registers (total, tariff 1, tariff 2) needs a gate on the register's code: see [Meter that cycles through registers](meter-cycling-obis.md).
 
 ## Home Assistant
@@ -48,7 +48,7 @@ With an `mqtt:` block in `config.yaml` ([home-assistant.md](../home-assistant.md
 1. Open the Energy settings (**Settings → Dashboards → Energy**), press **Add grid connection** under **Electricity grid**, and pick "watchglass house-meter Value".
 2. HA builds statistics every 5 minutes; new data can take up to 2 hours to show on the dashboard.
 
-A counter never goes down: a lower reading is held back, and the watch page says so ("Held back: 4790 kWh is lower than the last value 4815 kWh"). If the display shows the right total again, nothing needs doing. **If the meter was replaced**, the new one starts low: press **Accept** under the held value, and the counter carries on from there. Home Assistant takes the drop as a new meter and keeps adding to the dashboard.
+A counter never goes down: a lower reading is held back, and the watch page says so ("Held back: 4790 kWh is lower than the last value 4815 kWh"). If the display shows the right total again, nothing needs doing. **If the meter was replaced**, the new one starts low: press **Accept** under the held value, and the counter carries on from there. Home Assistant takes the drop as a new meter and keeps adding to the dashboard. A rise is held the same way when it is too fast to be the meter ("Held back: 5120 kWh is 300 above the last value 4820 kWh in one reading"). That happens after a camera froze on one frame and then caught up: if the meter really shows that number, press **Accept** under it.
 
 ## Without Home Assistant
 

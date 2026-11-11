@@ -192,6 +192,9 @@ func New(w config.Watch, src source.Source, engine ocr.Engine, notifier notify.N
 		store: store, eval: eval, logf: logf,
 		health: health.New(w.HealthAfter), baseIvl: base, maxIvl: time.Duration(w.MaxInterval),
 		wake: make(chan struct{}, 1), clock: realClock{}}
+	// The evaluator reads the runner's clock (a counter times a rise by
+	// it), which a test can swap for internal/fakeclock before Run.
+	eval.Now = func() time.Time { return r.clock.Now() }
 	if err := r.setupGate(); err != nil {
 		return nil, err
 	}

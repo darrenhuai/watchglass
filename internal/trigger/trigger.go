@@ -347,7 +347,7 @@ func (e *Evaluator) settleNumber(ev *Event, s string) {
 	}
 	e.textRun = 0
 	if e.counter != nil {
-		e.counter.observe(v)
+		e.counter.observe(v, e.Now())
 	}
 	size := 2*e.cfg.Confirm - 1
 	e.nums = append(e.nums, numRead{v, s})
@@ -361,7 +361,7 @@ func (e *Evaluator) settleNumber(ev *Event, s string) {
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].v < sorted[j].v })
 	mid := sorted[size/2]
 	if e.counter != nil {
-		if h := e.counter.check(mid.v); h != nil {
+		if h := e.counter.check(mid.v, e.Now()); h != nil {
 			ev.Held = h
 			return
 		}
@@ -407,7 +407,7 @@ func (e *Evaluator) observeText(s string, unsure bool) (ev Event, quiet bool) {
 			e.lastRead = e.Now()
 			return Event{Reading: s}, false
 		}
-		if e.counter != nil && e.counter.holds(v) {
+		if e.counter != nil && e.counter.holds(v, e.Now()) {
 			// A number the counter holds back (counter.go) isn't trusted
 			// as the Value, so it doesn't drive the alert either.
 			return e.skipped(s), partial

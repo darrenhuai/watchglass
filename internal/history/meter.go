@@ -12,7 +12,9 @@ import (
 // counter also keeps the last value it published in counter_state, one
 // row per watch, so a restart still holds back a lower reading; and a
 // lower value someone accepted on the watch page (a replaced meter) waits
-// there until the runner takes it.
+// there until the runner takes it. updated is when the counter last
+// published, so a rise read after a restart can be timed from it
+// (trigger/counter.go).
 
 // openMeter adds the readings table's value column (a database from
 // v0.1.12 or before has none) and makes the counter_state table. It runs
@@ -124,35 +126,49 @@ func (s *Store) ReadingsPage(watch string, after int64, from, to time.Time, limi
 }
 
 // CounterState is what a counter keeps across a restart: the last value it
-// published, and a lower value accepted on the watch page that it hasn't
-// taken yet (HasAccept).
+// published, and a value accepted on the watch page that it hasn't taken
+// yet (HasAccept): lower than Last on a replaced meter, or higher on a
+// rise the counter held back.
 type CounterState struct {
 	Last      float64
 	HasLast   bool
 	Accept    float64
 	HasAccept bool
+	// Updated is when the counter last published (Last, or the same value
+	// again: the runner saves it at least once a minute while it does) or
+	// an accept was taken.
+	Updated time.Time
 }
 
 // SaveCounterLast stores the last value watch's counter published. It
 // leaves an accept that is waiting alone.
 func (s *Store) SaveCounterLast(watch string, last float64) error {
+	return s.SaveCounterLastAt(watch, last, time.Now())
+}
+
+// SaveCounterLastAt is SaveCounterLast with the time the value was
+// published, by the runner's clock. The runner saves the same value again
+// while the meter stands still, so updated stays the time the counter
+// last published, not the time its value last changed.
+func (s *Store) SaveCounterLastAt(watch string, last float64, at time.Time) error {
 	if ok, err := s.tables(); !ok {
 		return err
 	}
 	_, err := s.db.Exec(`INSERT INTO counter_state (watch, last, updated) VALUES (?, ?, ?)
 		ON CONFLICT(watch) DO UPDATE SET last = excluded.last, updated = excluded.updated`,
-		watch, last, time.Now().Unix())
+		watch, last, at.Unix())
 	return err
 }
 
-// SaveCounterAccept stores a lower value accepted for watch's counter, for
-// the runner to take (TakeCounterAccept). It replaces one still waiting.
+// SaveCounterAccept stores a value accepted for watch's counter, for the
+// runner to take (TakeCounterAccept). It replaces one still waiting, and
+// leaves the time Last was saved alone.
 func (s *Store) SaveCounterAccept(watch string, v float64) error {
 	if ok, err := s.tables(); !ok {
 		return err
 	}
 	_, err := s.db.Exec(`INSERT INTO counter_state (watch, last, updated, has_accept, accept) VALUES (?, ?, ?, 1, ?)
-		ON CONFLICT(watch) DO UPDATE SET has_accept = 1, accept = excluded.accept, updated = excluded.updated`,
+		ON CONFLICT(watch) DO UPDATE SET has_accept = 1, accept = excluded.accept`,
 		watch, v, time.Now().Unix(), v)
 	return err
 }
@@ -160,7 +176,7 @@ func (s *Store) SaveCounterAccept(watch string, v float64) error {
 // TakeCounterAccept clears the accepted value accept, if it is still the
 // one waiting, and stores last as watch's counter's last value: accept
 // itself when the runner took it, or the value it kept when accept was no
-// longer lower (the display had come back up).
+// longer what the counter held back (the display had come back).
 func (s *Store) TakeCounterAccept(watch string, accept, last float64) error {
 	if ok, err := s.tables(); !ok {
 		return err
@@ -178,8 +194,9 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	}
 	var c CounterState
 	var hasAccept int
-	err := s.db.QueryRow(`SELECT last, has_accept, accept FROM counter_state WHERE watch = ?`, watch).
-		Scan(&c.Last, &hasAccept, &c.Accept)
+	var updated int64
+	err := s.db.QueryRow(`SELECT last, has_accept, accept, updated FROM counter_state WHERE watch = ?`, watch).
+		Scan(&c.Last, &hasAccept, &c.Accept, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CounterState{}, false, nil
 	}
@@ -188,6 +205,7 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	}
 	c.HasLast = true
 	c.HasAccept = hasAccept == 1
+	c.Updated = time.Unix(updated, 0)
 	return c, true, nil
 }
 

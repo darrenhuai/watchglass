@@ -115,10 +115,12 @@ type Server struct {
 	// frames caps the decoded frames the snapshot and Test routes hold at
 	// once (frameslot.go).
 	frames chan struct{}
-	// valueOf and acceptOf stand in for the supervisor's Value and
-	// AcceptLower in tests (meter.go); nil uses the supervisor's.
-	valueOf  func(name string) (runner.ValueStatus, bool)
-	acceptOf func(name string, v float64) error
+	// valueOf, acceptOf and acceptRiseOf stand in for the supervisor's
+	// Value, AcceptLower and AcceptRise in tests (meter.go); nil uses the
+	// supervisor's.
+	valueOf      func(name string) (runner.ValueStatus, bool)
+	acceptOf     func(name string, v float64) error
+	acceptRiseOf func(name string, v float64) error
 	// gateOf stands in for the supervisor's Gate in tests (gate.go).
 	gateOf func(name string) (runner.GateStatus, bool)
 }
@@ -224,12 +226,13 @@ func (s *Server) Handler() http.Handler {
 	// A value watch's readings out, and a counter's accept (meter.go).
 	mux.HandleFunc("GET /watch/{name}/history.csv", s.historyCSV)
 	mux.HandleFunc("POST /watch/{name}/accept-lower", s.acceptLower)
+	mux.HandleFunc("POST /watch/{name}/accept-rise", s.acceptRise)
 	mux.HandleFunc("POST /watch/{name}/move-box", s.moveBox)
 	mux.HandleFunc("POST /watch/{name}/keep-box", s.keepBox)
 	// cop rejects cross-origin browser POSTs (via Sec-Fetch-Site, falling
 	// back to Origin-vs-Host) to the POST routes above — CSRF protection
 	// for /watch/new, /watch/{name}/test, /test-notify, /save, /delete,
-	// /accept-lower, /move-box and /keep-box
+	// /accept-lower, /accept-rise, /move-box and /keep-box
 	// (a cross-site page must not make watchglass post to URLs of its
 	// choosing any more than it may change the config).
 	// Non-browser clients (curl, scripts) send neither header and are

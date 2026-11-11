@@ -374,7 +374,7 @@
           <label for="f-maxrise">Max rise</label>
           <input class="control-short" id="f-maxrise" name="max_rise" type="number" step="any" min="0" value="{{.Form.Val "max_rise" (or (and .Watch.MaxRise (printf "%v" .Watch.MaxRise)) "")}}" placeholder="no limit"{{with .Form.Err "max_rise"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "max_rise"}}err-max-rise {{end}}maxrise-help">
           {{with .Form.Err "max_rise"}}<p id="err-max-rise" class="field-error">{{.}}</p>{{end}}
-          <p id="maxrise-help" class="field-hint">The most the number can go up between two readings, in its unit. A bigger rise is held until 2 × Confirm − 1 readings in a row agree, so one misread digit never reaches the total. Empty for no limit.</p>
+          <p id="maxrise-help" class="field-hint">The most the number can go up between two readings, in its unit. A bigger rise is held until 2 × Confirm − 1 readings in a row agree, and a far bigger one in a single reading until you accept it, so a misread digit never reaches the total. Empty for no limit.</p>
         </div>
       </fieldset>
       {{/* Watch-level timing (config.Watch, not the trigger): how often the
