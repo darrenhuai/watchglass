@@ -1,8 +1,9 @@
 name: publish-image
 # Builds and pushes the watchglass container image to GitHub Container
 # Registry (ghcr.io). The Home Assistant add-on (addon/Dockerfile) builds
-# FROM this image at the tag matching addon/config.yaml's `version`, so cut
-# the add-on version together with the release tag.
+# FROM this image at the tag matching addon/config.yaml's `version`, so bump
+# the add-on version only once the image for that tag is on ghcr (the
+# release chain does it last).
 on:
   push:
     tags: ["v*"]
@@ -26,9 +27,14 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
+          # A tag push publishes <version> and latest: latest comes from
+          # the semver rule, since metadata-action's default flavor
+          # (latest=auto) adds it to every version that isn't a
+          # prerelease. A manual run on master publishes edge only, so the
+          # runner and the actions can be rehearsed without moving latest
+          # to an unreleased build.
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'master' }}
       - uses: docker/build-push-action@v7
         with:

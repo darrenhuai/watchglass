@@ -70,7 +70,7 @@ ffmpeg can capture the screen of the machine watchglass runs on:
 | Linux (X11) | `ffmpeg:-f x11grab -i :0.0` |
 | macOS | `ffmpeg:-f avfoundation -i 1` (the screen's device number; `ffmpeg -f avfoundation -list_devices true -i ""` lists them) |
 
-To capture part of a big screen, add `-offset_x 0 -offset_y 0 -video_size 1280x720` before `-i` (gdigrab and x11grab). On Windows this only works while someone is logged in to that desktop, so not from a service. On macOS the terminal or app running watchglass needs Screen Recording permission. Wayland desktops don't allow x11grab.
+To capture part of a big screen, add `-offset_x 0 -offset_y 0 -video_size 1280x720` before `-i` (gdigrab and x11grab). On Windows this only works while someone is logged in to that desktop, so not from a service. On macOS the terminal or app running watchglass needs Screen Recording permission. Wayland desktops don't allow x11grab. A watch on a screen grab wants `check_moves: false`: what is around the box on a screen scrolls and changes, and watchglass would take that for the camera moving ([when the camera or the screen moves](configuration.md#when-the-camera-or-the-screen-moves)).
 
 ### Cameras watchglass can't read directly
 

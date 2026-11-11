@@ -16,6 +16,8 @@
 
 The sample frames are a console after a kernel panic ([console-kernel-panic.png](samples/console-kernel-panic.png)) and GRUB's rescue prompt ([console-grub-rescue.png](samples/console-grub-rescue.png)), both 720x400, which is how a KVM captures a text console.
 
+Every watch below has `check_moves: false`. On a console the lines scroll, and watchglass would take that for the camera moving: a KVM picture has no bezel around the screen to go by. See [when the camera or the screen moves](../configuration.md#when-the-camera-or-the-screen-moves).
+
 ### With rapidocr: the whole screen, one watch
 
 tesseract reads one line of text per watch. rapidocr reads a whole screen, so one watch covers every message wherever it lands. It needs Python with `pip install rapidocr onnxruntime`, which the Docker image doesn't have; without it, use the tesseract watches further down.
@@ -29,6 +31,7 @@ watches:
       - "X-KVMD-User: <USER>"
       - "X-KVMD-Passwd: <PASSWORD>"
     interval: 60s
+    check_moves: false
     health_after: 3
     region: {x: 0, y: 0, w: 1, h: 1}
     engine: rapidocr
@@ -57,6 +60,7 @@ watches:
       - "X-KVMD-User: <USER>"
       - "X-KVMD-Passwd: <PASSWORD>"
     interval: 60s
+    check_moves: false
     region: {x: 0, y: 0.92, w: 1, h: 0.04}
     trigger:
       type: ocr_match
@@ -73,6 +77,7 @@ watches:
       - "X-KVMD-User: <USER>"
       - "X-KVMD-Passwd: <PASSWORD>"
     interval: 60s
+    check_moves: false
     region: {x: 0, y: 0.96, w: 1, h: 0.04}
     trigger:
       type: ocr_match
@@ -89,6 +94,7 @@ watches:
       - "X-KVMD-User: <USER>"
       - "X-KVMD-Passwd: <PASSWORD>"
     interval: 60s
+    check_moves: false
     region: {x: 0, y: 0.08, w: 1, h: 0.04}
     trigger:
       type: ocr_match
@@ -125,6 +131,7 @@ watches:
     # (v4l2:/dev/video0 on Linux, dshow:video=... on Windows).
     source: rtsp://192.168.1.70:554/kvm
     interval: 20s
+    check_moves: false
     max_interval: 5m
     health_after: 6     # KVM and capture links blip more than a wired camera
     region: {x: 0.05, y: 0.90, w: 0.35, h: 0.08}
