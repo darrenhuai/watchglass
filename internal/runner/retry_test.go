@@ -35,6 +35,7 @@ type sink struct {
 	hits   atomic.Int32 // every request
 	mu     sync.Mutex
 	srv    *http.Server
+	ln     net.Listener
 	bodies []string
 }
 
@@ -69,16 +70,24 @@ func (s *sink) serve(l net.Listener) {
 	})}
 	s.mu.Lock()
 	s.srv = srv
+	s.ln = l
 	s.mu.Unlock()
 	go srv.Serve(l)
 }
 
-// close stops listening: a connection is refused from now on.
+// close stops listening: a connection is refused from now on. It closes
+// the listener itself as well as the server: srv.Close only closes the
+// listeners Serve has already taken, so a close straight after serve
+// would leave the port open until the Serve goroutine runs, and a client
+// connecting in that window got "connection reset" instead of "refused".
 func (s *sink) close() {
 	s.mu.Lock()
-	srv := s.srv
-	s.srv = nil
+	srv, ln := s.srv, s.ln
+	s.srv, s.ln = nil, nil
 	s.mu.Unlock()
+	if ln != nil {
+		ln.Close()
+	}
 	if srv != nil {
 		srv.Close()
 	}
