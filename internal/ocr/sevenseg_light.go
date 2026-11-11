@@ -52,7 +52,7 @@ func flatten(g grayImg) grayImg {
 			sum[(y+1)*w+x+1] = sum[y*w+x+1] + row
 		}
 	}
-	out := grayImg{w: g.w, h: g.h, pix: make([]uint8, len(g.pix)), letters: g.letters}
+	out := grayImg{w: g.w, h: g.h, pix: make([]uint8, len(g.pix)), letters: g.letters, scale: g.scale}
 	for y := 0; y < g.h; y++ {
 		y0, y1 := max(0, y-r), min(g.h, y+r+1)
 		for x := 0; x < g.w; x++ {
@@ -71,8 +71,13 @@ func flatten(g grayImg) grayImg {
 // flattened reading that spells what best spells found nothing new: it
 // only took best's doubt away, and the doubt stays (a 5 with a degree sign
 // over it read 9 unsure, and flattened, 9 sure).
+//
+// A clean reading of dark digits under uneven light is read flattened
+// too, and doubted where the flattened read surely reads otherwise (see
+// uneven and doubtWhereFlatDiffers).
 func withFlatLight(g grayImg, best reading) reading {
-	if readClean(best) {
+	clean := readClean(best)
+	if clean && !(unevenDoubt && best.dark && uneven(g)) {
 		return best
 	}
 	// A small crop is flattened whole: the end of the row the light lost
@@ -88,6 +93,7 @@ func withFlatLight(g grayImg, best reading) reading {
 		win = w
 	}
 	f := flatten(g.sub(win))
+	f.flat = true
 	thr, primary, ok := thresholdLevels(f)
 	if !ok {
 		return best
@@ -95,6 +101,9 @@ func withFlatLight(g grayImg, best reading) reading {
 	r := readGray(f, thr, primary, frameCut{})
 	r.offset(win.Min)
 	r = dropFlatTail(r, best)
+	if clean {
+		return doubtWhereFlatDiffers(r, best)
+	}
 	if len(r.glyphs) == 0 || spelled(r) == spelled(best) || dashesLose(r, best) || flatGhosts(r, best) || lostEdge(f, win, thr[primary], r, best) {
 		return best
 	}

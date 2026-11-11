@@ -112,13 +112,26 @@ const (
 // barPiece reports whether piece c of the row, in the upright bitmap the
 // stroke was measured on, is shaped like one of the digits' bars or a stub
 // of one: wider than a sliver, about a stroke thick, at least a stroke
-// long and solid.
+// long and solid; or the stub the box leaves when it cuts across a bar
+// (see cutStubMinStrokes).
 func barPiece(c blob, stroke int) bool {
 	s := float64(stroke)
 	thick, long := float64(min(c.w(), c.h())), float64(max(c.w(), c.h()))
-	return thick > cutSliverPx && thick >= cutBarThinFrac*s && thick <= cutBarThickStrokes*s+1 && long >= s &&
-		float64(c.area) >= cutBarFill*float64(c.w()*c.h())
+	solid := float64(c.area) >= cutBarFill*float64(c.w()*c.h())
+	if thick > cutSliverPx && thick >= cutBarThinFrac*s && thick <= cutBarThickStrokes*s+1 && long >= s && solid {
+		return true
+	}
+	// The box cut across a bar a few pixels from its end: a stub as tall
+	// as the stroke is thick and narrower than it (9087 with the box
+	// through the 7's top bar, 4 px of it left, read a confident 908).
+	// Wider than a sliver, and solid.
+	h, w := float64(c.h()), float64(c.w())
+	return c.w() > cutSliverPx && w < s && h >= cutStubMinStrokes*s && h <= cutBarThickStrokes*s+1 && solid
 }
+
+// cutStubMinStrokes: a stub cut across a bar is at least this many
+// strokes tall (and at most cutBarThickStrokes): the bar's own thickness.
+const cutStubMinStrokes = 0.6
 
 func withCutEdges(g grayImg, best reading) reading {
 	var hs, tops, bots []int
