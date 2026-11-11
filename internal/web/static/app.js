@@ -16,6 +16,13 @@
     gate: form.elements["gx"] ? [form.elements["gx"], form.elements["gy"], form.elements["gw"], form.elements["gh"]] : null
   };
   var box = "value";
+  // True from the moment Use a gate puts a starting gate box on the image
+  // (syncGateUI) until the user has drawn, nudged or typed one: nobody
+  // drew that box, so a press on it draws a new box instead of moving or
+  // resizing it (hitTest), and it has no handles (paint). A gate loaded
+  // from the file is never a placeholder; a refused save's starting box
+  // stays one (PLACEHOLDER_KEY).
+  var gateUnplaced = false;
   var fx, fy, fw, fh;
   function bindBox(b) {
     var f = BOXES[b];
@@ -199,6 +206,8 @@
     var editColor = box === "gate" ? GATE : ACCENT;
     var taken = og ? outline(ctx, og, box === "gate" ? ACCENT : GATE, box === "gate" ? [] : [5, 3], box === "gate" ? "Value" : "Gate") : null;
     outline(ctx, g, editColor, full && !og ? [6, 4] : box === "gate" ? [5, 3] : [], og ? (box === "gate" ? "Gate" : "Value") : "", taken);
+    // The starting gate box has no handles: nothing on it can be grabbed.
+    if (box === "gate" && gateUnplaced) return;
     ctx.setLineDash([]);
     ctx.lineWidth = 1;
     ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
@@ -274,6 +283,7 @@
     if (msgs.join("")) return;
     var v = MANUAL.map(function (el) { return parseFloat(el.value); });
     var x = toGrid(v[0]), y = toGrid(v[1]);
+    if (box === "gate") gateUnplaced = false;
     setRegion(x, y, Math.min(toGrid(v[2]), GRID - x), Math.min(toGrid(v[3]), GRID - y));
     paint();
     markTestStale();
@@ -392,10 +402,13 @@
   }
   // What a press at (px, py) CSS px would do; tol is the handle's reach
   // (wider for a finger). Corners are tested before the inside, so a tiny
-  // region whose handles overlap its inside can still be resized.
+  // region whose handles overlap its inside can still be resized. The
+  // starting gate box nobody has placed yet (gateUnplaced) is drawn over,
+  // wherever the press lands.
   function hitTest(px, py, tol) {
     var r = region();
     if (!cssW || !(r.w > 0) || !(r.h > 0)) return "new";
+    if (box === "gate" && gateUnplaced) return "new";
     var g = geom(r), hit = null;
     Object.keys(g.corners).some(function (k) {
       var c = g.corners[k];
@@ -480,6 +493,9 @@
       regionEdited();
     } else {
       announceRegion();
+      // The gate box just drawn is the user's now. The last paint was
+      // mid-drag, without handles: paint again so it gets them.
+      if (box === "gate" && gateUnplaced) { gateUnplaced = false; paint(); }
     }
     var pick = !cancelled && !drag.live && drag.pick;
     drag = null;
@@ -517,6 +533,10 @@
       x = Math.min(Math.max(x + dx * step, 0), GRID - w);
       y = Math.min(Math.max(y + dy * step, 0), GRID - h);
     }
+    // A key that changes nothing (Left at the left edge) leaves the
+    // starting gate box a placeholder.
+    var moved = x !== toGrid(r.x) || y !== toGrid(r.y) || w !== toGrid(r.w) || h !== toGrid(r.h);
+    if (box === "gate" && moved) gateUnplaced = false;
     setRegion(x, y, w, h);
     drawRect();
     markTestStale();
@@ -570,6 +590,10 @@
       var y = toGrid(v.y) - h - 100 >= 0 ? toGrid(v.y) - h - 100 : Math.min(toGrid(v.y + v.h) + 100, GRID - h);
       var f = BOXES.gate;
       f[0].value = fmt(x); f[1].value = fmt(y); f[2].value = fmt(w); f[3].value = fmt(h);
+      // A placeholder until a drag, an arrow key or the manual fields
+      // place it. Unticking and ticking again keeps it one: the box is
+      // still the one nobody drew.
+      gateUnplaced = true;
       setBox("gate");
       return;
     }
@@ -584,9 +608,26 @@
   if (gateOn) {
     gateOn.addEventListener("change", function () {
       syncGateUI();
+      // Ticked again before the starting box was placed: pick it again,
+      // so the first drag still draws the gate box.
+      if (gateUnplaced) setBox("gate");
       markTestStale();
     });
   }
+  // A refused save comes back as a new page with the posted gate box in
+  // the fields, which would load as a placed box. The submit notes a
+  // starting box nobody drew (in this tab's session storage), and the
+  // page it lands on takes the note back (after resyncFromForm, below)
+  // when the save was refused and the box is the same.
+  var PLACEHOLDER_KEY = "watchglass-gate-placeholder";
+  function gateGrid() { return BOXES.gate.map(function (el) { return toGrid(parseFloat(el.value) || 0); }).join(","); }
+  form.addEventListener("submit", function (e) {
+    if (e.defaultPrevented) return; // a bad manual region field stopped it (manualGate)
+    try {
+      if (gated() && gateUnplaced) sessionStorage.setItem(PLACEHOLDER_KEY, JSON.stringify({ to: form.action, at: gateGrid() }));
+      else sessionStorage.removeItem(PLACEHOLDER_KEY);
+    } catch (err) { /* no storage: a refused save then loads the box as placed */ }
+  });
   canvas.addEventListener("focus", announceRegion);
   img.addEventListener("load", sizeCanvas);
   window.addEventListener("resize", sizeCanvas);
@@ -2203,6 +2244,21 @@
     syncNotifyBtn();
   }
   resyncFromForm();
+  // The starting gate box of a refused save (PLACEHOLDER_KEY): every load
+  // takes the note away, so only the next page, the one that answers the
+  // submit, can use it. It keeps the box a placeholder when that page
+  // refuses the save of the same watch with the same box in the fields.
+  (function () {
+    var note = null;
+    try {
+      note = JSON.parse(sessionStorage.getItem(PLACEHOLDER_KEY) || "null");
+      sessionStorage.removeItem(PLACEHOLDER_KEY);
+    } catch (e) { return; }
+    if (!note || !formErrors || !gated()) return;
+    if (note.to !== form.action || note.at !== gateGrid()) return;
+    gateUnplaced = true;
+    setBox("gate");
+  })();
 
   // Unsaved changes: the form as loaded (after the syncs above, so a
   // default Compare or a reformatted value never counts) against the form

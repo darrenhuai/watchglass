@@ -89,7 +89,7 @@ On the photo, **Test this region** says "Gate open" for `logarex-import` and rea
 
 ## On the watch page
 
-Tick **Use a gate** under the trigger, enter the pattern, and draw the gate box: it is dashed and blue on the snapshot, next to the value's solid box. **Value box** and **Gate box** under the image pick which one the drag, the arrow keys and **Set region manually** move; a click inside a box picks it too, and a drag always draws the box that is picked, even one that starts inside the other. **Test this region** reads both from one frame.
+Tick **Use a gate** under the trigger, enter the pattern, and draw the gate box: it is dashed and blue on the snapshot, next to the value's solid box. **Value box** and **Gate box** under the image pick which one the drag, the arrow keys and **Set region manually** move, and a click inside a box picks it too. Ticking **Use a gate** puts a starting gate box on the image and picks it, and your first drag draws the gate box where you drag. After that, a drag that starts inside the picked box moves it, one that starts on a corner resizes it, and one that starts anywhere else draws a new one. **Test this region** reads both from one frame.
 
 The Live panel shows only the readings from frames where the gate was open, and a line under the reading says what the gate did on the last frame. If the gate stays closed for 5 minutes, the line says "Gate closed for 6 min (last saw '2.8.0')" and the watch list tags the watch, also when the gate hasn't opened once and there is no reading yet. The watch doesn't count as down, and Home Assistant shows it online: the camera works and the gate was read. If the display should be showing 1.8.0 by then, check the gate box and the pattern.
 
