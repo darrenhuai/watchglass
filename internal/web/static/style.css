@@ -1920,10 +1920,17 @@ fieldset > .field-error { margin-top: var(--space-2); }
 }
 .drift-actions form { margin: 0; }
 .drift-note {
-  margin: 0 0 var(--space-3);
+  max-width: 72ch;
   font-size: var(--fs-sm);
+  line-height: 1.45;
   color: var(--text-dim);
 }
+/* At the panel rule's specificity: the note is its block's last paragraph,
+   which `.panel p:last-child` would leave with no margin, so it ran into
+   the readout under it. The readout pulls itself up by --space-2 (its
+   negative top margin), which this margin collapses with: the sum leaves
+   --space-3 between them. */
+.panel p.drift-note { margin: 0 0 calc(var(--space-3) + var(--space-2)); }
 
 /* Two rows at every width: the LED, the label, the fired tag and the time
    (flush right) on the first, the reading full width under them. With the

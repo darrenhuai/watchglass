@@ -78,6 +78,9 @@ const (
 	lostAfter  = 5 * time.Minute
 	lostChecks = 5
 	readRun    = 3
+	// movedOnChecks is how many of a move's latest trusted checks the
+	// "moved on" test averages (see judge).
+	movedOnChecks = 8
 )
 
 // State is where a watch's position check stands.
@@ -95,7 +98,7 @@ const (
 	// Lost: the picture around the box isn't in the frame any more.
 	Lost State = "lost"
 	// Unusable: the area around the box is too plain, or changes too
-	// much, to notice a move by.
+	// much, to notice a move by. It tries again after lostAfter.
 	Unusable State = "unusable"
 )
 
@@ -110,6 +113,11 @@ type Status struct {
 	FX, FY float64
 	// Since: Moved or Lost, the first check that saw it.
 	Since time.Time
+	// Small: Unusable because the box leaves too little of the picture
+	// around it. Repeats: Unusable because the surroundings repeat, or
+	// their edges all run one way, so a check can't tell how far they
+	// moved; or, Steady or Moved, the latest checks were like that.
+	Small, Repeats bool
 }
 
 // Read is what a poll's reading was like, for the check: a clean one
@@ -181,6 +189,18 @@ type Board struct {
 type slot struct {
 	status Status
 	retake bool
+	// lastRead is the latest poll's reading that was one (not ReadNone).
+	// After "Move the box with it" (BoxMoved), moved is the new box while
+	// the watch hasn't read cleanly since, bad counts its bad readings, and
+	// unread says enough were bad that the page should say so. homeClean
+	// says the latest reading was clean at the last check that found the
+	// picture where it was (noteHome): the box read before the camera
+	// moved, though it reads badly from then on.
+	lastRead  Read
+	homeClean bool
+	moved     *config.Region
+	bad       int
+	unread    bool
 }
 
 func NewBoard() *Board { return &Board{m: map[string]*slot{}} }
@@ -247,6 +267,70 @@ func (b *Board) set(name string, st Status) {
 	b.get(name).status = st
 }
 
+// BoxMoved records that watch name's box was just moved with the picture
+// to region. When it read cleanly before the camera moved and its first
+// readings after the box was moved are all bad, MovedBoxUnread says so:
+// the moved box may sit a pixel off the digits. A camera move usually
+// breaks the reading itself, for the checks it takes to report the move
+// and until the button is pressed, so the reading just before the button
+// says little; the one at the last check that found the picture where it
+// was says whether the box read.
+func (b *Board) BoxMoved(name string, region config.Region) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.get(name)
+	s.moved, s.bad, s.unread = nil, 0, false
+	if s.lastRead == ReadClean || s.homeClean {
+		s.moved = &region
+	}
+	s.homeClean = false
+}
+
+// noteHome records, at a check that found the picture where it was,
+// whether the box's latest reading was clean.
+func (b *Board) noteHome(name string, clean bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.get(name).homeClean = clean
+}
+
+// MovedBoxUnread says whether watch name's box was moved with the
+// picture, read cleanly before, and has made readRun bad readings and no
+// clean one since.
+func (b *Board) MovedBoxUnread(name string) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s, ok := b.m[name]
+	return ok && s.unread
+}
+
+// noteRead records a poll's reading for BoxMoved.
+func (b *Board) noteRead(name string, rd Read) {
+	if rd == ReadNone {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.get(name)
+	s.lastRead = rd
+	if s.moved == nil {
+		return
+	}
+	if rd == ReadClean {
+		s.moved, s.bad, s.unread = nil, 0, false
+		return
+	}
+	if s.bad++; s.bad >= readRun {
+		s.unread = true
+	}
+}
+
 func (b *Board) takeRetake(name string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -292,6 +376,12 @@ type Tracker struct {
 	shake        []float64 // jitter of the last steady checks
 	prevX, prevY float64   // the last trusted shift, for the jitter
 	hasPrev      bool
+	mvHist       []check // Moved: the move's latest trusted checks, for the "moved on" test
+	unusableAt   time.Time
+	said         string // the last reason for Unusable the log was given
+	retry        bool   // learning again after Unusable: the board still says Unusable
+	repeats      int    // checks in a row whose surroundings repeat
+	settleRep    int    // checks while settling whose surroundings repeat
 	st           Status
 }
 
@@ -314,7 +404,13 @@ func (b *Board) Tracker(w config.Watch, store Store, logf func(string, ...any)) 
 	t := &Tracker{name: w.Name, key: Key(w), region: w.Region, board: b, store: store, logf: logf,
 		st: Status{State: Learning}}
 	b.mu.Lock()
-	retake := b.get(w.Name).retake
+	sl := b.get(w.Name)
+	retake := sl.retake
+	if sl.moved != nil && *sl.moved != w.Region {
+		// The box was changed by hand since it was moved with the
+		// picture: the note would be about another box.
+		sl.moved, sl.bad, sl.unread = nil, 0, false
+	}
 	b.mu.Unlock()
 	if store != nil && !retake {
 		sv, ok, err := store.LoadDrift(w.Name)
@@ -380,15 +476,26 @@ func (t *Tracker) Observe(img image.Image, at time.Time, rd Read) (Change, bool)
 	case ReadBad:
 		t.cleanRun = 0
 	}
+	t.board.noteRead(t.name, rd)
 	if t.board.takeRetake(t.name) {
+		t.retry = false
 		t.take(img, at, fw, fh)
 		return Change{}, false
 	}
-	// Too plain, or too little around the box: not checked until the
-	// watch is saved or restarted (a new Tracker), or a retake is asked
-	// for. Learning again would only say so again.
+	// Too plain, too little around the box, or a picture that repeats:
+	// not checked for lostAfter, then learned again from the next clean
+	// readings. A watch started while the lens was covered or the room
+	// dark (a gated meter, a pixel_change watch, which learn from any
+	// frame) gets a picture worth going by once there is light. The board
+	// keeps saying Unusable meanwhile, and the log isn't told again, so a
+	// box that stays too plain doesn't make the page's note blink.
 	if t.st.State == Unusable {
-		return Change{}, false
+		if at.Sub(t.unusableAt) < lostAfter {
+			return Change{}, false
+		}
+		t.reset()
+		t.retry = true
+		t.st = Status{State: Learning}
 	}
 	if t.ref == nil {
 		if rd == ReadBad {
@@ -415,8 +522,10 @@ func (t *Tracker) Observe(img image.Image, at time.Time, rd Read) (Change, bool)
 // reset forgets the reference: the next clean readings take a new one.
 func (t *Tracker) reset() {
 	t.ref, t.settle, t.settled, t.clean, t.win = nil, nil, 0, 0, nil
+	t.repeats, t.settleRep = 0, 0
 	t.hasPrev = false
 	t.baseSum, t.baseN, t.mvSum, t.mvN, t.before = [2]float64{}, 0, [2]float64{}, 0, Status{}
+	t.mvHist = nil
 	t.lostSince, t.lostN = time.Time{}, 0
 }
 
@@ -432,24 +541,35 @@ func (t *Tracker) take(img image.Image, at time.Time, fw, fh int) {
 	box := BoxRect(fw, fh, t.region.X, t.region.Y, t.region.W, t.region.H)
 	t.ref = Take(img, box)
 	t.last = at
+	t.board.noteHome(t.name, false)
 	if t.ref == nil {
-		t.publish(Status{State: Unusable}, false)
+		t.unusable(Status{State: Unusable, Small: true}, at,
+			fmt.Sprintf("watch %s: its box leaves too little of the picture around it to notice a move by", t.name))
 		t.saveRef(old)
-		t.logf("watch %s: its box leaves too little of the picture around it to notice a move by", t.name)
 		return
 	}
-	t.publish(Status{State: Learning, FrameW: fw, FrameH: fh}, false)
+	if t.retry {
+		t.st = Status{State: Learning, FrameW: fw, FrameH: fh}
+	} else {
+		t.publish(Status{State: Learning, FrameW: fw, FrameH: fh}, false)
+	}
 	t.save()
 }
 
 func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 	found := r.Found && r.Local >= findMin
-	trusted := r.Found && r.Local >= trustMin
+	// A check whose surroundings repeat lines up well at a shift that may
+	// be a whole repeat off: it says the picture is there, not where.
+	repeats := r.Found && r.Local >= trustMin && r.Repeats
+	trusted := r.Found && r.Local >= trustMin && !r.Repeats
 	fw, fh := t.ref.FrameW, t.ref.FrameH
 	if t.st.State == Learning {
 		t.settled++
 		if trusted {
 			t.settle = append(t.settle, [2]float64{r.DX, r.DY})
+		}
+		if repeats {
+			t.settleRep++
 		}
 		if len(t.settle) >= settleChecks {
 			mx, my := median(t.settle)
@@ -483,16 +603,23 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 			t.prevX, t.prevY, t.hasPrev = last[0], last[1], true
 			t.settle = nil
 			t.logf("watch %s: took a picture of the area around its box, to notice if the camera or the screen moves", t.name)
+			t.retry, t.said = false, ""
+			t.board.noteHome(t.name, t.cleanRun > 0)
 			ch, news := t.publish(Status{State: Steady, FrameW: fw, FrameH: fh}, false)
 			t.save()
 			return ch, news
 		}
 		if t.settled >= settleGiveUp {
-			t.logf("watch %s: the picture around its box is too plain, or changes too much, to notice a move by; it isn't checked until the watch is saved or restarted", t.name)
-			ch, news := t.publish(Status{State: Unusable}, false)
+			st := Status{State: Unusable}
+			why := fmt.Sprintf("watch %s: the picture around its box is too plain, or changes too much, to notice a move by; it tries again in a few minutes", t.name)
+			if 2*t.settleRep > t.settled {
+				st.Repeats = true
+				why = fmt.Sprintf("watch %s: the picture around its box repeats, or its edges all run one way, so how far it moves can't be measured; it tries again in a few minutes", t.name)
+			}
+			t.unusable(st, at, why)
 			t.save()
 			t.ref = nil
-			return ch, news
+			return Change{}, false
 		}
 		return Change{}, false
 	}
@@ -520,14 +647,11 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 	if t.st.State != Lost {
 		t.lostSince, t.lostN = time.Time{}, 0
 	}
-	if !trusted {
-		t.win = t.win[:0]
-		return Change{}, false
-	}
-	if t.st.State == Lost {
+	if t.st.State == Lost && (trusted || repeats) {
 		// Back as it was before: a move it had then is still the same
 		// move, not news, unless the checks from here on say otherwise
-		// (back where it was, or moved again).
+		// (back where it was, or moved again). A check whose surroundings
+		// repeat says the picture is in view, if not where.
 		t.lostSince, t.lostN = time.Time{}, 0
 		back := t.before
 		if back.State != Moved {
@@ -541,6 +665,26 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 		t.save()
 		t.publish(t.st, false)
 	}
+	if repeats {
+		// The page says so once the window would have decided a move
+		// from checks like these.
+		if t.repeats++; t.repeats >= window && !t.st.Repeats && t.st.State != Lost {
+			st := t.st
+			st.Repeats = true
+			t.publish(st, false)
+		}
+	} else if trusted {
+		t.repeats = 0
+		if t.st.Repeats {
+			st := t.st
+			st.Repeats = false
+			t.publish(st, false)
+		}
+	}
+	if !trusted {
+		t.win = t.win[:0]
+		return Change{}, false
+	}
 	if t.st.State == Steady && t.hasPrev {
 		t.shake = append(t.shake, math.Hypot(r.DX-t.prevX, r.DY-t.prevY)/math.Sqrt2)
 		if len(t.shake) > shakeMemory {
@@ -549,6 +693,11 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 	}
 	t.prevX, t.prevY, t.hasPrev = r.DX, r.DY, true
 	limit := t.threshold()
+	if t.st.State == Steady && math.Hypot(r.DX-t.restX, r.DY-t.restY) < limit/2 {
+		// The picture is where it was: whether the box reads here is what
+		// a later move's "doesn't read" note goes by (BoxMoved).
+		t.board.noteHome(t.name, t.cleanRun > 0)
+	}
 	if t.st.State == Steady && t.baseN < baseChecks && math.Hypot(r.DX-t.baseX, r.DY-t.baseY) < limit/2 {
 		t.baseSum[0], t.baseSum[1], t.baseN = t.baseSum[0]+r.DX, t.baseSum[1]+r.DY, t.baseN+1
 		t.baseX, t.baseY = t.baseSum[0]/float64(t.baseN), t.baseSum[1]/float64(t.baseN)
@@ -595,12 +744,29 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 		// and gets a log line. The window's mean, not its median: on a
 		// camera that shakes by a pixel, the median of four checks is a
 		// pixel off on both axes one check in twenty.
-		var sx, sy float64
-		for _, c := range t.win {
-			sx, sy = sx+c.x, sy+c.y
+		//
+		// The test goes by the mean of the move's last movedOnChecks
+		// trusted checks, not of the window alone: on a camera that shakes
+		// by 2 px, four checks drift past limit/3 from the offset on noise
+		// alone every few minutes, and each such restart put the offset
+		// (and the box moved with it) up to 3.5 px off. A real step shows in
+		// the window first, so the window still starts again at once when
+		// it is more than agree off.
+		t.mvHist = append(t.mvHist, check{x: r.DX, y: r.DY, at: at})
+		if len(t.mvHist) > movedOnChecks {
+			t.mvHist = t.mvHist[len(t.mvHist)-movedOnChecks:]
 		}
-		n := float64(len(t.win))
-		if d := math.Hypot(sx/n-t.baseX-t.st.FX, sy/n-t.baseY-t.st.FY); d > limit/3 {
+		pts := t.win
+		if len(t.mvHist) >= window {
+			pts = t.mvHist
+		}
+		d := t.offFrom(pts)
+		if len(pts) > window {
+			if d4 := t.offFrom(t.win); d4 > agree && d4 > d {
+				d = d4
+			}
+		}
+		if d > limit/3 {
 			t.startWindow(wx, wy, t.baseX+t.st.FX, t.baseY+t.st.FY)
 			st := t.moved(t.st)
 			if d > agree {
@@ -626,9 +792,20 @@ func (t *Tracker) judge(r Result, at time.Time) (Change, bool) {
 	return Change{}, false
 }
 
+// offFrom is how far the mean of pts is from the move's offset.
+func (t *Tracker) offFrom(pts []check) float64 {
+	var sx, sy float64
+	for _, c := range pts {
+		sx, sy = sx+c.x, sy+c.y
+	}
+	n := float64(len(pts))
+	return math.Hypot(sx/n-t.baseX-t.st.FX, sy/n-t.baseY-t.st.FY)
+}
+
 // startMove starts a move's mean at the shift x, y, as n checks.
 func (t *Tracker) startMove(x, y float64, n int) {
 	t.mvSum, t.mvN = [2]float64{x * float64(n), y * float64(n)}, n
+	t.mvHist = t.mvHist[:0]
 }
 
 // startWindow starts a move's mean with the checks of the window that saw
@@ -640,11 +817,13 @@ func (t *Tracker) startMove(x, y float64, n int) {
 // alone put the first report of a 5 px move 2 px short now and then.
 func (t *Tracker) startWindow(wx, wy, fromX, fromY float64) time.Time {
 	t.mvSum, t.mvN = [2]float64{}, 0
+	t.mvHist = t.mvHist[:0]
 	var since time.Time
 	for _, c := range t.win {
 		if math.Hypot(c.x-fromX, c.y-fromY) < math.Hypot(c.x-wx, c.y-wy) {
 			continue
 		}
+		t.mvHist = append(t.mvHist, c)
 		if t.mvN == 0 {
 			since = c.at
 		}
@@ -674,6 +853,17 @@ func (t *Tracker) threshold() float64 {
 		return moveMin
 	}
 	return math.Min(maxMove, math.Max(moveMin, shakeTimes*med(append([]float64(nil), t.shake...))))
+}
+
+// unusable gives up on the picture for now: st on the board, and why in
+// the log unless it said so already.
+func (t *Tracker) unusable(st Status, at time.Time, why string) {
+	t.unusableAt, t.retry = at, false
+	t.publish(st, false)
+	if why != t.said {
+		t.logf("%s", why)
+		t.said = why
+	}
 }
 
 // publish puts st on the board; with news, it is returned as a Change.

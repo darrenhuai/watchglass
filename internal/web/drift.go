@@ -10,6 +10,7 @@ import (
 
 	"github.com/darrenhuai/watchglass/internal/config"
 	"github.com/darrenhuai/watchglass/internal/drift"
+	"github.com/darrenhuai/watchglass/internal/runner"
 )
 
 // driftView is what the page says about a watch's position
@@ -20,6 +21,9 @@ type driftView struct {
 	Offset string // Moved: "14 px right and 3 px down"
 	DX, DY int
 	Since  time.Time
+	// Small, Repeats: drift.Status's. Unread: the box was moved with the
+	// picture and hasn't read since (drift.Board.MovedBoxUnread).
+	Small, Repeats, Unread bool
 	// Name and Base build the action URLs in live.html.
 	Name, Base string
 }
@@ -39,6 +43,25 @@ func (d driftView) Sentence() string {
 // Warn says whether the view is a warning (Moved or Lost).
 func (d driftView) Warn() bool { return d.State == drift.Moved || d.State == drift.Lost }
 
+// Note is the Live panel's note when the view isn't a warning: the box
+// was moved with the picture and doesn't read, or the check can't go by
+// the area around the box.
+func (d driftView) Note() string {
+	switch {
+	case d.Unread:
+		return "The moved box doesn't read. It may sit a pixel off the digits: click the snapshot, nudge the box with the arrow keys (hold Alt for steps of 0.1% of the frame, about a pixel), press Test this region, and save once it reads."
+	case d.Repeats && d.State == drift.Unusable:
+		return "The picture around this box repeats, so a move is uncertain: watchglass doesn't say the camera moved, and can't move the box with it. It tries again in a few minutes."
+	case d.Repeats:
+		return "The picture around this box repeats, so a move is uncertain: watchglass doesn't say the camera moved, and can't move the box with it."
+	case d.Small:
+		return "watchglass can't tell whether the camera moves: this box leaves too little of the picture around it."
+	case d.State == drift.Unusable:
+		return "watchglass can't tell from the area around this box whether the camera moves: it is too plain right now, or changes too much. It tries again in a few minutes."
+	}
+	return ""
+}
+
 // driftFor is the watch's position view, or nil when there is nothing
 // to say: the check is off, still learning, or the picture is where it
 // was.
@@ -47,10 +70,15 @@ func (s *Server) driftFor(r *http.Request, name string) *driftView {
 	if !ok {
 		return nil
 	}
-	switch st.State {
-	case drift.Moved, drift.Lost, drift.Unusable:
-		return &driftView{State: st.State, Offset: drift.Offset(st.DX, st.DY), DX: st.DX, DY: st.DY, Since: st.Since,
-			Name: name, Base: s.base(r)}
+	v := &driftView{State: st.State, Offset: drift.Offset(st.DX, st.DY), DX: st.DX, DY: st.DY, Since: st.Since,
+		Small: st.Small, Repeats: st.Repeats, Unread: s.sup.Drift.MovedBoxUnread(name), Name: name, Base: s.base(r)}
+	switch {
+	case st.State == drift.Moved, st.State == drift.Lost, st.State == drift.Unusable, v.Unread:
+		return v
+	case st.Repeats && st.State == drift.Steady:
+		// The picture's latest checks repeat: nothing it measures now
+		// is trusted, which the page should say.
+		return v
 	}
 	return nil
 }
@@ -111,6 +139,7 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 	}
 	var moved config.Region
 	var movedGate *config.Region
+	before, _ := s.findWatch(name)
 	err := s.mutateConfig(func(c *config.Config) error {
 		for i := range c.Watches {
 			if c.Watches[i].Name == name {
@@ -151,7 +180,16 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 	canonical, _ := s.findWatch(name)
 	s.sup.Stop(name)
 	s.reg.DropSamples(name)
+	// The box followed the camera: the watch asks the same question, so
+	// what its trigger knew (when it last fired, what it had settled on)
+	// carries over to the moved box, and a condition that already fired
+	// doesn't fire again inside its cooldown. A region changed by hand
+	// still starts fresh.
+	if err := runner.CarryState(s.sup.History(), before, canonical); err != nil {
+		s.logf("watch %s: couldn't carry its trigger state over to the moved box, so it starts fresh: %v", name, err)
+	}
 	s.sup.Drift.Retake(name)
+	s.sup.Drift.BoxMoved(name, canonical.Region)
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
 		s.logf("ERROR: move box %s: saved, but restart failed: %v. The watch is now stopped.", name, err)
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{

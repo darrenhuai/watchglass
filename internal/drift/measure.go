@@ -18,6 +18,7 @@ package drift
 import (
 	"image"
 	"math"
+	"sort"
 )
 
 const (
@@ -52,6 +53,11 @@ type Reference struct {
 	Scale int
 	W, H  int
 	Gray  []uint8
+	// Pitch is the pitch of the lines of text in the box's own margin, in
+	// frame pixels, and Widened says the reference is the whole frame
+	// because of them (Take); 0 and false when the margin isn't text.
+	Pitch   float64
+	Widened bool
 }
 
 // Result is one check: how far the picture around the box has moved
@@ -66,6 +72,9 @@ type Result struct {
 	// Local is the score at the best turn and shift (turn): a camera
 	// that turned a little scores low unturned, but well turned.
 	Local float64
+	// Repeats says the surroundings line up nearly as well a few pixels
+	// from the best shift (repeatStep): the shift can't be trusted.
+	Repeats bool
 }
 
 // Magnitude is the length of the shift in frame pixels.
@@ -105,6 +114,17 @@ func Take(img image.Image, box image.Rectangle) *Reference {
 	}
 	pad := padFor(box)
 	area := box.Inset(-pad).Intersect(image.Rect(0, 0, fw, fh))
+	// A margin of lines of text (a console, a log) scrolls: when a line
+	// is added, everything in it moves up a line, and a check of the
+	// margin alone sees the picture move. The whole frame is the reference
+	// then, so what stays put when the text scrolls (the bezel, the wall,
+	// a status bar) decides; it is scaled down to maxRefSide like any
+	// other. When the text fills the camera's view nothing stays put, and
+	// a scroll can still look like a move (docs/configuration.md).
+	pitch := linePitch(img, area)
+	if pitch > 0 {
+		area = image.Rect(0, 0, fw, fh)
+	}
 	side := area.Dx()
 	if area.Dy() > side {
 		side = area.Dy()
@@ -118,7 +138,7 @@ func Take(img image.Image, box image.Rectangle) *Reference {
 		return nil
 	}
 	area = image.Rect(area.Min.X, area.Min.Y, area.Min.X+w*scale, area.Min.Y+h*scale)
-	ref := &Reference{FrameW: fw, FrameH: fh, Box: box, Area: area, Scale: scale, W: w, H: h}
+	ref := &Reference{FrameW: fw, FrameH: fh, Box: box, Area: area, Scale: scale, W: w, H: h, Pitch: pitch, Widened: pitch > 0}
 	g, _ := grayGrid(img, area.Min, scale, w, h)
 	ref.Gray = make([]uint8, w*h)
 	for i, v := range g {
@@ -363,11 +383,17 @@ func measure(ref *Reference, img image.Image, bx, by float64) Result {
 	}
 
 	// Exhaustive at the coarsest level.
-	top := levels[len(levels)-1]
+	top := &levels[len(levels)-1]
+	n := 2*top.off + 1
+	grid := make([]float64, n*n)
 	bu, bv, best, found := 0, 0, -2.0, false
 	for v := -top.off; v <= top.off; v++ {
 		for u := -top.off; u <= top.off; u++ {
 			s, ok := top.score(u, v)
+			if !ok {
+				s = -2
+			}
+			grid[(v+top.off)*n+u+top.off] = s
 			if ok && (s > best || (s == best && u*u+v*v < bu*bu+bv*bv)) {
 				bu, bv, best, found = u, v, s, true
 			}
@@ -376,29 +402,44 @@ func measure(ref *Reference, img image.Image, bx, by float64) Result {
 	if !found {
 		return Result{}
 	}
-	// Refine down the levels.
-	for li := len(levels) - 2; li >= 0; li-- {
-		l := levels[li]
-		cu, cv := 2*bu, 2*bv
-		best = -2
-		for v := cv - 2; v <= cv+2; v++ {
-			for u := cu - 2; u <= cu+2; u++ {
-				if u < -l.off || u > l.off || v < -l.off || v > l.off {
-					continue
-				}
-				s, ok := l.score(u, v)
-				if ok && s > best {
-					bu, bv, best = u, v, s
+	// Refine down the levels. Halving can blur fine detail (thin
+	// segments, a bezel's edge) into a coarse level where a wrong shift
+	// scores best, and refining it then ends on a poor match, while
+	// another of the coarse level's peaks, refined, lines up well: on an
+	// LCD clock in round 6's photos, 0.71 against 0.99, the shift 4.8 px
+	// off. So when the best ends under turnBelow, the runners-up among the
+	// coarse peaks (coarsePeaks) are refined too, and one that lines up
+	// well, unturned, is taken instead. A camera that turned scores under
+	// turnBelow everywhere unturned, so its shift is left to the turn
+	// search, as before.
+	if len(levels) > 1 {
+		u, v, s, ok := refine(levels, bu, bv)
+		if !ok {
+			return Result{}
+		}
+		if s < turnBelow {
+			for _, p := range coarsePeaks(grid, n, top.off, bu, bv) {
+				if u2, v2, s2, ok := refine(levels, p.u, p.v); ok && s2 >= turnBelow && s2 > s {
+					u, v, s = u2, v2, s2
 				}
 			}
 		}
-		if best < -1 {
-			return Result{}
-		}
+		bu, bv, best = u, v, s
 	}
 	l := &levels[0]
 	sc := float64(ref.Scale)
 	res := Result{Score: best, Found: true, Local: best}
+	// The surroundings look the same a few pixels away in some direction:
+	// they repeat, or every edge in them runs one way (a panel's top and
+	// bottom edge and nothing else). The best shift is then as good as a
+	// guess along that direction, however well it lines up.
+	near := -2.0
+	for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {-1, -1}, {1, -1}, {-1, 1}} {
+		if s, ok := l.score(bu+repeatStep*d[0], bv+repeatStep*d[1]); ok && s > near {
+			near = s
+		}
+	}
+	res.Repeats = best-near < repeatDrop
 	fx, fy := subPixel(l.score, bu, bv, best)
 	res.DX, res.DY = (float64(bu)+fx)*sc, (float64(bv)+fy)*sc
 	// A small shift that lines up well is no move and no turn: the turn
@@ -410,6 +451,88 @@ func measure(ref *Reference, img image.Image, bx, by float64) Result {
 	}
 	return res
 }
+
+// coarseRunnersUp is how many of the coarsest level's other peaks are
+// refined besides its best.
+const coarseRunnersUp = 2
+
+type peak struct {
+	u, v int
+	s    float64
+}
+
+// coarsePeaks is the coarsest level's local peaks other than the best at
+// (bu, bv), highest first, at most coarseRunnersUp of them. grid holds
+// its scores, n by n, for shifts -off to off.
+func coarsePeaks(grid []float64, n, off, bu, bv int) []peak {
+	var ps []peak
+	for j := 0; j < n; j++ {
+		for i := 0; i < n; i++ {
+			s := grid[j*n+i]
+			if s < -1 || (i-off == bu && j-off == bv) {
+				continue
+			}
+			isPeak := true
+			for dj := -1; dj <= 1 && isPeak; dj++ {
+				for di := -1; di <= 1; di++ {
+					x, y := i+di, j+dj
+					if (di != 0 || dj != 0) && x >= 0 && x < n && y >= 0 && y < n && grid[y*n+x] > s {
+						isPeak = false
+						break
+					}
+				}
+			}
+			if isPeak {
+				ps = append(ps, peak{i - off, j - off, s})
+			}
+		}
+	}
+	sort.Slice(ps, func(a, b int) bool { return ps[a].s > ps[b].s })
+	if len(ps) > coarseRunnersUp {
+		ps = ps[:coarseRunnersUp]
+	}
+	return ps
+}
+
+// refine follows the coarsest level's shift (u, v) down the levels to the
+// finest, two pixels around it at each, and gives the shift there and its
+// score.
+func refine(levels []pair, u, v int) (int, int, float64, bool) {
+	best := -2.0
+	for li := len(levels) - 2; li >= 0; li-- {
+		l := &levels[li]
+		cu, cv := 2*u, 2*v
+		best = -2
+		for y := cv - 2; y <= cv+2; y++ {
+			for x := cu - 2; x <= cu+2; x++ {
+				if x < -l.off || x > l.off || y < -l.off || y > l.off {
+					continue
+				}
+				s, ok := l.score(x, y)
+				if ok && s > best {
+					u, v, best = x, y, s
+				}
+			}
+		}
+		if best < -1 {
+			return 0, 0, 0, false
+		}
+	}
+	return u, v, best, true
+}
+
+// A check whose score repeatStep reference pixels from the best shift, in
+// one of eight directions, is within repeatDrop of the best has
+// surroundings that repeat, or edges that all run one way. On 97 of round
+// 6's 99 photos, moved by 5 to 20 px, the score fell by 0.044 or more at
+// that distance on every check. On a seven-segment font drawn on a
+// screen, whose only edges around the box are a panel's top and bottom,
+// every check that was wrong (up to 66 px, with a score of 0.94 or more)
+// fell by less than 0.02.
+const (
+	repeatStep = 3
+	repeatDrop = 0.02
+)
 
 // minLevelPixels is the least of the surroundings a pyramid level may
 // keep: a box that fills most of the frame leaves a thin ring, which

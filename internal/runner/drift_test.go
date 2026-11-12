@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
@@ -266,6 +267,72 @@ func TestPartialSevenSegReadingsDontTakeAReference(t *testing.T) {
 		st, _ := board.Status("clock")
 		if learned := st.FrameW != 0; learned != tc.learns {
 			t.Errorf("%s reading %q: took a reference %v, want %v (%+v)", tc.engine, tc.reading, learned, tc.learns, st)
+		}
+	}
+}
+
+// A gated meter (whose closed polls read nothing) or a pixel_change watch
+// (which reads nothing ever) learns its reference from any frame. Started
+// while the lens was covered, it took the dark frame, found it too plain
+// and stopped checking until the watch was saved or watchglass
+// restarted. Now it tries again 5 minutes after giving up, and once the
+// lens is uncovered it takes a picture worth going by. Meanwhile the page
+// keeps its one note, and the log says it once.
+func TestCoveredAtStartLearnsOnceThereIsLight(t *testing.T) {
+	for _, kind := range []string{"gated", "pixel_change"} {
+		w := clockWatch(false)
+		ev := trigger.Event{}
+		if kind == "pixel_change" {
+			w.Trigger = config.Trigger{Type: "pixel_change", Threshold: 5}
+		}
+		var logs []string
+		logf := func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+		r, err := New(w, &fakeSource{imgs: []image.Image{covered(1)}}, &fakeOCR{texts: []string{""}}, nil, nil, logf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		board := drift.NewBoard()
+		r.Drift = board.Tracker(w, nil, logf)
+		rd := driftRead(w, ev)
+		if kind == "gated" {
+			rd = drift.ReadNone // the gate was closed on every poll
+		}
+		at := time.Date(2026, 10, 28, 14, 0, 0, 0, time.Local)
+		for i := 0; i < 20; i++ { // covered for 100 s
+			at = at.Add(5 * time.Second)
+			r.observeDrift(context.Background(), covered(int64(i)), at, rd)
+		}
+		if st, _ := board.Status("clock"); st.State != drift.Unusable {
+			t.Fatalf("%s: covered for 100 s: %+v, want unusable", kind, st)
+		}
+		uncovered := at
+		took := time.Time{}
+		for i := 0; i < 80 && took.IsZero(); i++ { // uncovered, up to 400 s
+			at = at.Add(5 * time.Second)
+			r.observeDrift(context.Background(), clockView(t, 0, 0), at, rd)
+			st, _ := board.Status("clock")
+			switch st.State {
+			case drift.Steady:
+				took = at
+			case drift.Unusable:
+			default:
+				t.Fatalf("%s: %s after %v uncovered: the page's note blinked", kind, st.State, at.Sub(uncovered))
+			}
+		}
+		// It gave up at 90 s, while still covered, and tries again 5
+		// minutes later: three polls to take the picture, five checks to
+		// settle it.
+		if took.IsZero() || took.Sub(uncovered) > 5*time.Minute+time.Minute {
+			t.Errorf("%s: uncovered at %s, settled at %s; want a reference about 5 minutes after it gave up", kind, uncovered.Format("15:04:05"), took.Format("15:04:05"))
+		}
+		n := 0
+		for _, l := range logs {
+			if strings.Contains(l, "too plain") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: said it was too plain %d times, want once: %q", kind, n, logs)
 		}
 	}
 }
