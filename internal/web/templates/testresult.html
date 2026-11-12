@@ -70,6 +70,12 @@
   {{else if .Reading.Matched}}<p class="test-note">{{matchedNote}}</p>
   {{else if .Reading.Partial}}<p class="test-note"><span class="digit-unknown" aria-hidden="true">?</span><span class="sr-only">A question mark</span> marks a digit the seven-segment decoder couldn't read, or read below {{unsureDigit}}% confidence when it could be another digit (its chip shows the digit it saw). Tighten the region around the digits or adjust Binarize.</p>
   {{else if .Reading.Unreadable}}<p class="test-note">The seven-segment decoder couldn't make a digit of anything here. Tighten the region around the digits or adjust Binarize.</p>{{end}}
+  {{/* Digits this small can read a wrong number, not only a '?', however
+       the box is drawn: only a bigger picture of them helps. */}}
+  {{with .SmallDigits}}<p class="test-note test-note-small">The digits are about {{.}} px tall in this picture. Under about 18 px a reading can be wrong, not only unsure. Move the camera closer or use a larger snapshot.</p>{{end}}
+  {{/* No digit read, so no digit to measure: a box this small says
+       enough on its own. */}}
+  {{with .SmallBox}}<p class="test-note test-note-small">The box is only {{.}} px tall in this picture, so any digits in it are smaller than that. Under about 18 px a reading can be wrong, not only unsure. Move the camera closer or use a larger snapshot.</p>{{end}}
   {{end}}
   {{with .Note}}<p class="test-note test-note-status"><span class="led {{if $.Crashed}}led-error{{else}}led-off{{end}}" aria-hidden="true"></span><span>{{.}}</span></p>{{end}}
   {{with .NoteDetail}}<details class="tech-detail test-note-detail">

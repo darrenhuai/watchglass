@@ -2231,6 +2231,22 @@ fieldset > .field-error { margin-top: var(--space-2); }
   background: var(--gate-a15);
   color: var(--text);
 }
+/* Live's line when the watch's polls take longer than its interval
+   (live.html .slow-status). Amber like the position warning: it is about
+   when readings come, not a failure. */
+.slow-status {
+  width: fit-content;
+  max-width: 72ch;
+  margin: 0 0 var(--space-3);
+  padding: 6px 10px;
+  border: 1px solid var(--amber-a55);
+  border-radius: var(--radius-sm);
+  background: var(--amber-a15);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
 /* The CSV link under Live. */
 .live-export { margin: var(--space-3) 0 0; font-size: var(--fs-sm); }
 .live-export .muted { margin-left: var(--space-1); }

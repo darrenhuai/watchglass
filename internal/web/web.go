@@ -542,6 +542,9 @@ type liveData struct {
 	// Drift is the position warning and its actions (drift.go), nil
 	// when there is nothing to say.
 	Drift *driftView
+	// Slow says the watch's polls take longer than its interval, as a
+	// sentence (slowText); "" when they fit.
+	Slow string
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
@@ -557,13 +560,14 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		latest = recent[0]
 	}
 	dv := s.deliveryFor(wc, latest, len(recent) > 0)
+	status := s.statusFor(name, s.isRunning(name))
 	s.renderCached(w, r, "live.html", liveData{
 		Name:     name,
 		Engine:   wc.Engine,
 		Trigger:  wc.Trigger,
 		Recent:   recent,
 		Tiles:    collapseSamples(recent),
-		Status:   s.statusFor(name, s.isRunning(name)),
+		Status:   status,
 		Delivery: dv,
 		FiredTag: dv.firedTag,
 		Progress: confirmProgress(wc.Trigger, latest, viewReadingFor(wc.Trigger, wc.Engine, latest.Reading, latest.Unsure).Skipped),
@@ -571,6 +575,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		Base:     s.base(r),
 		Gate:     s.gateFor(wc),
 		Drift:    s.driftFor(r, name),
+		Slow:     s.slowText(name, status),
 	})
 }
 
@@ -1356,6 +1361,14 @@ type testResult struct {
 	// GateClosed says it read and didn't open, so the frame is a skip.
 	Gate       *gateTest
 	GateClosed bool
+	// SmallDigits is the digits' height in the camera's picture, in
+	// whole px, when the seven-segment decoder read digits too small to
+	// trust (smallDigits); 0 otherwise.
+	SmallDigits int
+	// SmallBox is the box's height in the camera's picture, in whole px,
+	// when the seven-segment decoder read no digit in a box under 18 px
+	// tall (smallBox); 0 otherwise.
+	SmallBox int
 }
 
 // pixelTest is the second half of a pixel_change Test: the region in the
@@ -1606,7 +1619,13 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 		budget := testReadBudget(res.Engine)
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
-		if e, ok := engine.(ocr.DetailedEngine); ok {
+		if e, ok := engine.(ocr.MeasuringEngine); ok {
+			var d ocr.Detail
+			d, err = e.RecognizeDetail(ctx, prepped)
+			res.Text, res.Words = d.Text, d.Words
+			res.SmallDigits = smallDigits(d.DigitHeight, prep)
+			res.SmallBox = smallBox(d.DigitHeight, prepped.Bounds().Dy(), prep)
+		} else if e, ok := engine.(ocr.DetailedEngine); ok {
 			res.Text, res.Words, err = e.RecognizeWords(ctx, prepped)
 		} else {
 			res.Text, err = engine.Recognize(ctx, prepped)

@@ -44,13 +44,19 @@ func (s *SevenSeg) RecognizeWords(ctx context.Context, img image.Image) (string,
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	best := s.read(img)
-	if len(best.glyphs) == 0 {
-		return "", nil, nil
+	text, words := s.read(img).text()
+	return text, words, nil
+}
+
+// text is the reading as RecognizeWords returns it: nothing when no glyph
+// was read.
+func (r reading) text() (string, []Word) {
+	if len(r.glyphs) == 0 {
+		return "", nil
 	}
 	var text strings.Builder
-	words := make([]Word, 0, len(best.glyphs))
-	for _, gl := range best.glyphs {
+	words := make([]Word, 0, len(r.glyphs))
+	for _, gl := range r.glyphs {
 		ch := gl.ch
 		if gl.unsure() {
 			// The text, which a watch acts on and the pages show, says
@@ -61,7 +67,7 @@ func (s *SevenSeg) RecognizeWords(ctx context.Context, img image.Image) (string,
 		text.WriteByte(ch)
 		words = append(words, Word{Text: string(gl.ch), Conf: gl.conf})
 	}
-	return text.String(), words, nil
+	return text.String(), words
 }
 
 // HasUnsureDigit reports whether a '?' in text, as RecognizeWords returned
@@ -134,7 +140,9 @@ func readCrop(g grayImg) reading {
 			}
 		}
 	}
-	return withCutEdges(g, readSpans(g, withFlatLight(g, best)))
+	best = withCutEdges(g, readSpans(g, withFlatLight(g, best)))
+	best.scale = max(1, g.scale)
+	return best
 }
 
 // readGray reads one gray crop; cut says which of its edges findWindow cut
@@ -561,13 +569,15 @@ func (m *bitmap) at(x, y int) bool {
 // polls: two crops' worth of buffers a poll would otherwise allocate six
 // times over. Buffers are sized for the widest de-sheared bitmap.
 type work struct {
-	bufs   [3][]bool
-	seen   []bool
-	stack  []int
-	lit    []int32
-	counts []int
-	shifts []int
-	runs   []int
+	bufs  [3][]bool
+	seen  []bool
+	stack []int
+	// litX and litY are the lit pixels' columns and rows, in row order
+	// (shearEstimate).
+	litX, litY []int32
+	counts     []int
+	shifts     []int
+	runs       []int
 	// erased is what eraseBlob took out of the bitmap being read (a strip
 	// of housing, a rim, frame debris), in its coordinates; readAt clears
 	// it for each bitmap. A letter standing against one reads '?' (see
@@ -643,6 +653,10 @@ type reading struct {
 	// digit or a letter (see dashesLose): a threshold that erodes the
 	// digits to their top bars reads them as dashes.
 	dashes bool
+	// scale is how many times the crop read was enlarged from the
+	// picture (grayImg.scale), set by readCrop: digitHeight divides by
+	// it.
+	scale int
 }
 
 // dashesLose reports whether reading r, a row of dashes, gives way to
@@ -1502,14 +1516,20 @@ func dropLines(m bitmap, blobs []blob, inkH int, wk *work) []blob {
 // buys a clear gain over upright, so hexagonal bar ends and noise never
 // nudge a straight display.
 func shearEstimate(m bitmap, wk *work) float64 {
-	lit := wk.lit[:0]
-	for i, on := range m.on {
-		if on {
-			lit = append(lit, int32(i))
+	// The lit pixels' columns and rows, row by row: the pixels of rows
+	// ylo..yhi are then one run of them, found by a binary search, and no
+	// pass divides an index by the width.
+	lx, ly := wk.litX[:0], wk.litY[:0]
+	for y := 0; y < m.h; y++ {
+		for x, on := range m.on[y*m.w : (y+1)*m.w] {
+			if on {
+				lx = append(lx, int32(x))
+				ly = append(ly, int32(y))
+			}
 		}
 	}
-	wk.lit = lit
-	if len(lit) < 2 {
+	wk.litX, wk.litY = lx, ly
+	if len(lx) < 2 {
 		return 0
 	}
 	span := int(math.Ceil(shearMax*float64(m.h))) + 1
@@ -1521,9 +1541,16 @@ func shearEstimate(m bitmap, wk *work) float64 {
 	}
 	counts, shifts := wk.counts[:m.w+2*span], wk.shifts[:m.h]
 	yc := m.h / 2
+	// rowStart is the index of the first lit pixel on row y or below.
+	rowStart := func(y int) int {
+		i, _ := slices.BinarySearch(ly, int32(y))
+		return i
+	}
 	// The coarse search runs on a sample of the ink; the peak is broad.
 	// Only rows ylo..yhi count, so the same search can run on half the
-	// ink at a time.
+	// ink at a time. The sample is every step-th lit pixel of the whole
+	// crop, whichever rows count, so a half sees the same pixels of it as
+	// the whole does.
 	sharp := func(s float64, step, ylo, yhi int) float64 {
 		clear(counts)
 		for y := range shifts {
@@ -1531,12 +1558,12 @@ func shearEstimate(m bitmap, wk *work) float64 {
 			// ±span; the clamp says so to the indexing below.
 			shifts[y] = min(2*span, max(0, int(math.Round(s*float64(y-yc)))+span))
 		}
-		for i := 0; i < len(lit); i += step {
-			idx := int(lit[i])
-			if y := idx / m.w; y < ylo || y > yhi {
-				continue
-			}
-			counts[idx%m.w+shifts[idx/m.w]]++
+		i0, i1 := rowStart(ylo), rowStart(yhi+1)
+		if r := i0 % step; r != 0 {
+			i0 += step - r
+		}
+		for i := i0; i < i1; i += step {
+			counts[int(lx[i])+shifts[ly[i]]]++
 		}
 		var sum float64
 		for _, c := range counts {
@@ -1545,7 +1572,7 @@ func shearEstimate(m bitmap, wk *work) float64 {
 		return sum
 	}
 	best := func(ylo, yhi int) float64 {
-		step := max(1, len(lit)/20000)
+		step := max(1, len(lx)/20000)
 		base := sharp(0, step, ylo, yhi)
 		bestS, bestV := 0.0, base
 		for s := -shearMax; s <= shearMax+1e-9; s += shearStep {

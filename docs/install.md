@@ -9,6 +9,7 @@ watchglass is one program with a web UI. Run it in Docker, as the Home Assistant
   - [Checking the download](#checking-the-download)
 - [What to install for reading text and streams](#what-to-install-for-reading-text-and-streams)
 - [Run it as a service (systemd)](#run-it-as-a-service-systemd)
+- [On a Raspberry Pi](#on-a-raspberry-pi)
 - [go install and building from source](#go-install-and-building-from-source)
 - [Updating](#updating)
 - [Command-line flags](#command-line-flags)
@@ -144,6 +145,10 @@ systemctl daemon-reload && systemctl enable --now watchglass
 ```
 
 The config is created at `/var/lib/watchglass/config.yaml`. Follow the log with `journalctl -u watchglass -f`. The unit listens on `127.0.0.1:8080`; to reach it from other machines, add an `auth:` block first, then change `-listen` in the unit (see [security.md](security.md)). The unit is also in the repo as [examples/watchglass.service](../examples/watchglass.service).
+
+## On a Raspberry Pi
+
+watchglass reads every snapshot itself, so the CPU sets how often a watch can poll. On a desktop PC, a seven-segment watch on a 1280x720 snapshot takes about 25 to 35 ms of CPU per poll, and a box that only reads `?` takes up to about 200 ms. A Pi 4 is roughly 10 times slower, and a Pi 3 or Zero 2 W 20 to 50 times. So on a Pi 4, keep intervals at 2 s or more and the watches to a handful; on a Pi 3 or Zero 2 W, use 5 s or more. If the camera has a smaller snapshot, use it: the cost grows with the size of the picture. The Pi figures are estimates scaled from benchmarks, because watchglass hasn't been measured on a Pi yet. When five polls in a row take longer than the interval, the log and the watch's page say so.
 
 ## go install and building from source
 
