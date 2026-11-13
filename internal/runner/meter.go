@@ -2,6 +2,8 @@ package runner
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"time"
@@ -12,8 +14,8 @@ import (
 // A watch with a value (numeric, value) publishes a number; a counter's
 // number only goes up (trigger/counter.go). This file keeps what the web
 // UI shows about that number (ValueStatus), a counter's last value in the
-// history database across restarts, and the accept action for a lower
-// value on a replaced meter.
+// history database across restarts, and the accept actions for a lower
+// value on a replaced meter and for a rise the counter held back.
 
 // ValueStatus is the number a watch last published and, for a counter,
 // what it is holding back, for the watch page and the dashboard.
@@ -35,8 +37,8 @@ type ValueStatus struct {
 	// when this run of holds began.
 	Held      *trigger.Hold
 	HeldSince time.Time
-	// Accepting is a lower value accepted on the watch page that the next
-	// reading takes (HasAccepting).
+	// Accepting is a value accepted on the watch page (lower, or a held
+	// rise) that the next reading takes (HasAccepting).
 	Accepting    float64
 	HasAccepting bool
 }
@@ -48,13 +50,32 @@ type meter struct {
 	mu      sync.Mutex
 	status  ValueStatus
 	pending *float64
+	// pendingRise: pending is a rise (AcceptRise), not a lower value. A
+	// rise the counter reaches by itself is done with at once (noteValue),
+	// so it can never be taken as a lower value later.
+	pendingRise bool
 	// restored: pending was saved before a restart, and was checked
 	// against the hold it was accepted for then.
 	restored bool
-	// savedLast is the counter's last value as the store has it.
+	// unclear is an accept the runner is done with that the store still
+	// holds, because clearing it failed. Last isn't saved past it until it
+	// is cleared: after a restart, an accept below the saved last value is
+	// taken as a lower one.
+	unclear *float64
+	// savedLast is the counter's last value as the store has it, and
+	// savedAt the time saved with it (the poll goroutine's own).
 	savedLast    float64
 	hasSavedLast bool
+	savedAt      time.Time
 }
+
+// counterRefresh is how stale the saved time of a counter's last value
+// may get while the meter stands still and the same value is published
+// again. A rise read after a restart is timed from it (RestoreCounterAt),
+// so a meter idle for hours must not get hours of allowance for a misread
+// right after a restart. The readings table takes a row per poll anyway,
+// so one more small write a minute costs nothing.
+const counterRefresh = time.Minute
 
 // ErrNotLower is AcceptLower's answer to a value that isn't below the
 // counter's last value.
@@ -65,8 +86,19 @@ var ErrNotLower = errors.New("that value isn't lower than the last one")
 // up, and taking the value would let a later misread lower one through.
 var ErrNotHeld = errors.New("the counter isn't holding a lower value back")
 
-// ErrNotCounter is AcceptLower's answer on a watch that isn't a counter.
+// ErrNotCounter is AcceptLower's and AcceptRise's answer on a watch that
+// isn't a counter.
 var ErrNotCounter = errors.New("this watch isn't a counter")
+
+// ErrNotHigher is AcceptRise's answer to a value that isn't above the
+// counter's last value.
+var ErrNotHigher = errors.New("that value isn't higher than the last one")
+
+// ErrRiseNotHeld is AcceptRise's answer when the counter isn't holding
+// that rise back now: the hold ended (the value was published, or the
+// display came back down) or moved on to another value since the page
+// was shown, and taking it would let a misread through.
+var ErrRiseNotHeld = errors.New("the counter isn't holding that value back")
 
 // restoreCounter turns the counter gate on for a counter watch and puts
 // back its last value and any accepted value still waiting. A watch that
@@ -84,6 +116,7 @@ func (r *Runner) restoreCounter() {
 		return
 	}
 	r.eval.SetCounter(w.MaxRise, w.RiseConfirm())
+	r.eval.SetCounterBase(r.baseIvl)
 	r.meter.status.Counter = true
 	if r.store == nil {
 		return
@@ -96,13 +129,17 @@ func (r *Runner) restoreCounter() {
 	if !ok {
 		return
 	}
-	r.eval.RestoreCounter(c.Last)
-	r.meter.savedLast, r.meter.hasSavedLast = c.Last, true
+	r.eval.RestoreCounterAt(c.Last, c.Updated)
+	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = c.Last, true, c.Updated
 	r.meter.status.Last, r.meter.status.HasLast = c.Last, true
 	r.meter.status.Restored = true
 	if c.HasAccept {
+		// The store doesn't say which kind of accept it is: one above the
+		// last value is a rise. A rise the counter got to by itself was
+		// cleared from the store with the save that moved last past it
+		// (noteValue, clearAccept), so one below is a lower value.
 		v := c.Accept
-		r.meter.pending, r.meter.restored = &v, true
+		r.meter.pending, r.meter.restored, r.meter.pendingRise = &v, true, v > c.Last
 		r.meter.status.Accepting, r.meter.status.HasAccepting = v, true
 	}
 }
@@ -127,12 +164,46 @@ func (r *Runner) AcceptLower(v float64) error {
 	if st.HasLast && (st.Held == nil || !st.Held.Lower) {
 		return ErrNotHeld
 	}
+	return r.saveAccept(v, false)
+}
+
+// AcceptRise accepts v, a value the counter holds back as a rise (more
+// than max_rise, read too fast to be the meter or not yet agreed on), as
+// its new last value: the meter really shows it, after a camera froze or
+// a jump read with no time gap. The next reading at v or above is
+// published. It is saved first, as AcceptLower's is. It takes v only
+// while the counter is holding a rise back, and v is within max_rise of
+// the value held (ErrRiseNotHeld): a page shown before the hold ended, or
+// before it moved to another value, must not let a misread through. Safe
+// to call from any goroutine.
+func (r *Runner) AcceptRise(v float64) error {
+	r.meter.mu.Lock()
+	defer r.meter.mu.Unlock()
+	st := r.meter.status
+	if !st.Counter {
+		return ErrNotCounter
+	}
+	if st.HasLast && !(v > st.Last) {
+		return ErrNotHigher
+	}
+	h := st.Held
+	if !st.HasLast || h == nil || h.Lower || math.Abs(v-h.Value) > h.MaxRise {
+		return ErrRiseNotHeld
+	}
+	return r.saveAccept(v, true)
+}
+
+// saveAccept stores v, accepted on the page (rise: by AcceptRise), for the
+// next poll to take (takeAccept). It replaces any accept the store still
+// held. r.meter.mu is held.
+func (r *Runner) saveAccept(v float64, rise bool) error {
 	if r.store != nil {
 		if err := r.store.SaveCounterAccept(r.watch.Name, v); err != nil {
 			return err
 		}
 	}
-	r.meter.pending, r.meter.restored = &v, false
+	r.meter.pending, r.meter.restored, r.meter.pendingRise = &v, false, rise
+	r.meter.unclear = nil
 	r.meter.status.Accepting, r.meter.status.HasAccepting = v, true
 	return nil
 }
@@ -149,79 +220,135 @@ func (r *Runner) Value() ValueStatus {
 	return st
 }
 
-// takeAccept hands the evaluator a lower value accepted since the last
-// poll. It runs on the poll goroutine, before the frame is read.
+// takeAccept hands the evaluator a value accepted since the last poll:
+// lower than its last value (AcceptLower) or higher (AcceptRise). It runs
+// on the poll goroutine, before the frame is read.
 func (r *Runner) takeAccept() {
 	r.meter.mu.Lock()
-	p, restored := r.meter.pending, r.meter.restored
-	// The reading after the accept (it can have been read while the
-	// page posted) may have shown the display back up.
-	stale := r.meter.status.Held == nil || !r.meter.status.Held.Lower
+	p, restored, rise := r.meter.pending, r.meter.restored, r.meter.pendingRise
+	held := r.meter.status.Held
 	r.meter.pending, r.meter.restored = nil, false
 	r.meter.mu.Unlock()
 	if p == nil {
 		return
 	}
 	v := *p
-	if _, has := r.eval.CounterLast(); has && stale && !restored {
-		r.dropAccept(v)
+	last, has := r.eval.CounterLast()
+	if rise && has && !(v > last) {
+		// The counter got there by itself. A rise is never taken as a
+		// lower value: that would move the counter down.
+		r.dropAccept(v, true)
 		return
 	}
-	took := r.eval.AcceptLower(v)
+	// The reading after the accept (it can have been read while the
+	// page posted) may have ended the hold: the display came back to the
+	// counter's value, or the rise was published.
+	stale := held == nil || held.Lower == rise
+	if has && stale && !restored {
+		r.dropAccept(v, rise)
+		return
+	}
+	var took bool
+	if rise {
+		took = r.eval.AcceptRise(v)
+	} else {
+		took = r.eval.AcceptLower(v)
+	}
 	if _, has := r.eval.CounterLast(); !has {
 		// Nothing published yet, before or since the restart: the
 		// accepted value is where the counter starts.
 		r.eval.RestoreCounter(v)
 		took = true
 	}
-	last, _ := r.eval.CounterLast()
+	last, _ = r.eval.CounterLast()
 	if took {
 		r.logf("watch %s: %s accepted as the counter's new value; readings from it up are published", r.watch.Name, num(v))
 	} else {
 		r.logf("watch %s: %s was accepted, but the counter is at %s already, so it carries on from there", r.watch.Name, num(v), num(last))
 	}
-	if r.store != nil {
-		if err := r.store.TakeCounterAccept(r.watch.Name, v, last); err != nil {
-			r.logf("watch %s: save counter: %v", r.watch.Name, err)
-		} else {
-			r.meter.savedLast, r.meter.hasSavedLast = last, true
-		}
-	}
+	r.clearStored(v, last)
 	r.meter.mu.Lock()
-	r.meter.status.HasAccepting = false
+	r.meter.status.HasAccepting = r.meter.pending != nil
 	r.meter.status.Last, r.meter.status.HasLast = last, true
 	r.meter.status.Restored = r.meter.status.Restored && !took
 	r.meter.status.Held, r.meter.status.HeldSince = nil, time.Time{}
 	r.meter.mu.Unlock()
 }
 
-// dropAccept forgets v, accepted on the page while a lower value was
-// held, because the display has come back up since: the counter keeps its
-// last value, and the saved accept is cleared.
-func (r *Runner) dropAccept(v float64) {
+// dropAccept forgets v, accepted on the page while a value was held,
+// because the hold has ended since (rise: v was a rise, which the
+// counter published or got past by itself): the counter keeps its last
+// value, and the saved accept is cleared.
+func (r *Runner) dropAccept(v float64, rise bool) {
 	last, _ := r.eval.CounterLast()
-	r.logf("watch %s: %s was accepted, but the display is back at the counter's value %s, so the counter carries on from there", r.watch.Name, num(v), num(last))
-	if r.store != nil {
-		if err := r.store.TakeCounterAccept(r.watch.Name, v, last); err != nil {
-			r.logf("watch %s: save counter: %v", r.watch.Name, err)
-		} else {
-			r.meter.savedLast, r.meter.hasSavedLast = last, true
+	if rise {
+		r.logf("watch %s: %s was accepted, but the counter isn't holding it back any more, so it carries on from its value %s", r.watch.Name, num(v), num(last))
+	} else {
+		r.logf("watch %s: %s was accepted, but the display is back at the counter's value %s, so the counter carries on from there", r.watch.Name, num(v), num(last))
+	}
+	r.clearStored(v, last)
+	r.meter.mu.Lock()
+	r.meter.status.HasAccepting = r.meter.pending != nil
+	r.meter.mu.Unlock()
+}
+
+// clearStored clears v, an accept the runner is done with, from the
+// store, saving last with it in the same write. If that fails, v is kept
+// as unclear and tried again before last is saved (clearUnclear). It runs
+// on the poll goroutine.
+func (r *Runner) clearStored(v, last float64) {
+	if r.store == nil {
+		return
+	}
+	if err := r.store.TakeCounterAccept(r.watch.Name, v, last); err != nil {
+		r.logf("watch %s: save counter: %v", r.watch.Name, err)
+		r.meter.mu.Lock()
+		if r.meter.pending == nil {
+			r.meter.unclear = &v
 		}
+		r.meter.mu.Unlock()
+		return
+	}
+	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
+}
+
+// clearUnclear tries again to clear an accept the store still holds
+// (clearStored), and reports whether last may be saved now: not while the
+// store holds an accept the counter is past, which a restart would take as
+// a lower value.
+func (r *Runner) clearUnclear(last float64) bool {
+	r.meter.mu.Lock()
+	u := r.meter.unclear
+	r.meter.mu.Unlock()
+	if u == nil {
+		return true
+	}
+	if err := r.store.TakeCounterAccept(r.watch.Name, *u, last); err != nil {
+		r.logf("watch %s: save counter: %v", r.watch.Name, err)
+		return false
 	}
 	r.meter.mu.Lock()
-	r.meter.status.HasAccepting = false
+	if r.meter.unclear == u {
+		r.meter.unclear = nil
+	}
 	r.meter.mu.Unlock()
+	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
+	return true
 }
 
 // noteValue records what one reading did to the watch's number: the value
 // it published, or the hold it was stopped by (logged once per run of
-// holds of one kind), and a counter's new last value, saved when it
-// moved. It runs on the poll goroutine.
+// holds of one kind), and a counter's last value, saved when it moved and
+// at least every counterRefresh while the same value is published again.
+// A rise accepted on the page while this reading was read, that the
+// counter published or got past by itself, is done with at once. It runs
+// on the poll goroutine.
 func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	last, hasLast := r.eval.CounterLast()
+	now := r.eval.Now()
 	r.meter.mu.Lock()
 	st := &r.meter.status
-	newHold := ev.Held != nil && (st.Held == nil || st.Held.Lower != ev.Held.Lower)
+	newHold := ev.Held != nil && (st.Held == nil || st.Held.Lower != ev.Held.Lower || st.Held.TooFast != ev.Held.TooFast)
 	if ev.HasValue {
 		st.Value, st.HasValue, st.At = ev.Value, true, at
 		st.Held, st.HeldSince = nil, time.Time{}
@@ -235,15 +362,28 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 		st.Held = &h
 	}
 	st.Last, st.HasLast = last, hasLast
+	var reached *float64
+	if p := r.meter.pending; p != nil && r.meter.pendingRise && hasLast && last >= *p {
+		reached = p
+		r.meter.pending, r.meter.restored = nil, false
+	}
 	r.meter.mu.Unlock()
 	if newHold {
 		r.logHold(*ev.Held)
 	}
-	if r.store != nil && hasLast && (!r.meter.hasSavedLast || last != r.meter.savedLast) {
-		if err := r.store.SaveCounterLast(r.watch.Name, last); err != nil {
+	if reached != nil {
+		r.dropAccept(*reached, true)
+	}
+	if r.store == nil || !hasLast || !r.clearUnclear(last) {
+		return
+	}
+	moved := !r.meter.hasSavedLast || last != r.meter.savedLast
+	idle := ev.HasValue && now.Sub(r.meter.savedAt) >= counterRefresh
+	if moved || idle {
+		if err := r.store.SaveCounterLastAt(r.watch.Name, last, now); err != nil {
 			r.logf("watch %s: save counter: %v", r.watch.Name, err)
 		} else {
-			r.meter.savedLast, r.meter.hasSavedLast = last, true
+			r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, now
 		}
 	}
 }
@@ -253,7 +393,34 @@ func (r *Runner) logHold(h trigger.Hold) {
 		r.logf("watch %s: held back %s: it is lower than the last value %s, and a counter never goes down. If the meter was replaced, accept the new value on the watch page", r.watch.Name, num(h.Value), num(h.Last))
 		return
 	}
+	if h.TooFast {
+		r.logf("watch %s: held back %s: it is more than max_rise %s above the last value %s, and it rose %s %s, faster than a meter climbs, so it isn't published however often it is read. If the meter really shows it, accept it on the watch page", r.watch.Name, num(h.Value), num(h.MaxRise), num(h.Last), num(RiseOf(h)), RiseOver(h))
+		return
+	}
 	r.logf("watch %s: held back %s: it is more than max_rise %s above the last value %s. It is published once %d readings in a row agree", r.watch.Name, num(h.Value), num(h.MaxRise), num(h.Last), h.Need)
+}
+
+// RiseOf is how far a held rise is above the last value, rounded so a
+// difference of decimals reads as the display shows it (300, not
+// 300.00000000001).
+func RiseOf(h trigger.Hold) float64 { return math.Round((h.Value-h.Last)*1e6) / 1e6 }
+
+// RiseOver says what a too-fast rise was timed over, for a sentence:
+// "in one reading", or "in 12 min" since the last value was published.
+func RiseOver(h trigger.Hold) string {
+	if h.OneReading {
+		return "in one reading"
+	}
+	d := h.Over
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("in %d s", int(d.Round(time.Second)/time.Second))
+	case d < 2*time.Hour:
+		return fmt.Sprintf("in %d min", int(d.Round(time.Minute)/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("in %d h", int(d.Round(time.Hour)/time.Hour))
+	}
+	return fmt.Sprintf("in %d days", int(d.Round(24*time.Hour)/(24*time.Hour)))
 }
 
 func num(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }

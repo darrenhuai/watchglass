@@ -48,6 +48,9 @@ type Supervisor struct {
 	OnEvent func(watch string, ev trigger.Event, png []byte)
 	// OnHealth, when set, receives every stream health transition.
 	OnHealth func(watch string, hev health.Event)
+	// OnReport, when set, receives each watch's Report when it changes
+	// (report.go). Read at Start time.
+	OnReport func(watch string, rp runner.Report)
 	// Drift holds each watch's position check (internal/drift) for the
 	// web UI; nil turns the checks off. Read at Start time.
 	Drift *drift.Board
@@ -162,6 +165,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 		}
 	}
 	gateClosedHook(name, r, onEvent)
+	reportHook(name, r, s.OnReport)
 	// Always mirror health transitions into the registry (must_fix 1/4: the
 	// web UI derives its running/error/stopped display and the Live panel's
 	// staleness badge from this), regardless of whether an onHealth hook is

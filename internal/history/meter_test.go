@@ -194,3 +194,34 @@ func TestCounterStateRoundTrip(t *testing.T) {
 		t.Error("DropCounter left the row")
 	}
 }
+
+// LoadCounter says when the last value was saved (counter_state.updated),
+// for a counter to time a rise read after a restart from. Saving an
+// accept leaves that time alone; taking it moves it.
+func TestCounterStateUpdated(t *testing.T) {
+	s, _ := openTemp(t)
+	before := time.Now().Add(-time.Second)
+	if err := s.SaveCounterLast("meter", 1240.1); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := s.LoadCounter("meter")
+	if err != nil || !ok || c.Updated.Before(before) || c.Updated.After(time.Now()) {
+		t.Fatalf("after save: %+v ok=%v err=%v", c, ok, err)
+	}
+	saved := time.Unix(1700000000, 0)
+	if _, err := s.db.Exec(`UPDATE counter_state SET updated = ? WHERE watch = ?`, saved.Unix(), "meter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCounterAccept("meter", 1300); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); !c.Updated.Equal(saved) || !c.HasAccept {
+		t.Fatalf("saving an accept moved the time: %+v", c)
+	}
+	if err := s.TakeCounterAccept("meter", 1300, 1300); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); c.Updated.Before(before) || c.Last != 1300 {
+		t.Fatalf("after take: %+v", c)
+	}
+}

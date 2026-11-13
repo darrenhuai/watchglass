@@ -23,7 +23,7 @@ func TestCounterDiscoveryGolden(t *testing.T) {
 	p := NewPublisher(fc, mqttCfg(), func(string, ...any) {})
 	p.Sync([]config.Watch{meterWatch("house-meter", "kWh", "energy")})
 	got := fc.find(t, "homeassistant/sensor/watchglass-house-meter/value/config")
-	const want = `{"availability_topic":"watchglass/status",` +
+	const want = `{"availability":[{"topic":"watchglass/status"},{"topic":"watchglass/house-meter/available"}],"availability_mode":"all",` +
 		`"device":{"identifiers":["watchglass_house-meter"],"manufacturer":"watchglass","name":"watchglass house-meter"},` +
 		`"device_class":"energy","name":"Value","state_class":"total_increasing",` +
 		`"state_topic":"watchglass/house-meter/value","unique_id":"watchglass_house-meter_value","unit_of_measurement":"kWh"}`

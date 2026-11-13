@@ -20,6 +20,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/hass"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/runner"
 	"github.com/darrenhuai/watchglass/internal/state"
 	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
@@ -235,6 +236,7 @@ func run(o options) error {
 		pub.SyncAsync(cfg.Watches)
 		sup.OnEvent = pub.OnEvent
 		sup.OnHealth = pub.OnHealth
+		sup.OnReport = func(name string, rp runner.Report) { pub.OnReport(name, hass.Report(rp)) }
 		log.Printf("mqtt: publishing to %s (discovery prefix %s); changes to the mqtt: block need a restart", hass.RedactBroker(cfg.MQTT.Broker), cfg.MQTT.DiscoveryPrefix)
 	}
 

@@ -73,6 +73,8 @@
 {{/* Five polls in a row took longer than the interval (runner slow.go):
      the machine can't keep up, so readings come later than it says. */}}
 {{with .Slow}}<p class="slow-status">{{.}}</p>{{end}}
+{{/* No clean reading for stale_after (stale.go staleFor). */}}
+{{with .Stale}}<p class="gate-status gate-status-long stale-status"><span class="gate-swatch" aria-hidden="true"></span><span>{{.Text}}</span></p>{{end}}
 </div>
 {{/* Its own block, apart from .live-status, which app.js swaps on every
      reading: the accept button lost its focus within a poll or two, and
@@ -83,7 +85,8 @@
 <div class="live-actions">
 {{/* The number a numeric or value watch publishes (valueFor in meter.go),
      and what a counter is holding back, with the accept button for a
-     lower value after a meter was replaced. */}}
+     lower value after a meter was replaced, or for a rise the meter
+     really made (a camera that froze and caught up). */}}
 {{with .Value}}<div class="value-status">
 {{if .Text}}<p class="value-line"><span class="readout-label">{{if .Counter}}Counter{{else}}Value{{end}}</span> <strong class="mono value-now">{{.Text}}</strong>{{if .Kept}} <span class="muted">kept from before the restart</span>{{else if .Accepted}} <span class="muted">accepted, not published yet</span>{{else if not .At.IsZero}} <span class="muted">published <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time></span>{{end}}</p>
 {{else}}<p class="value-line muted">No value published yet.</p>{{end}}
@@ -93,6 +96,10 @@
   <input type="hidden" name="value" value="{{.Value}}">
   <button type="submit" class="btn btn-outline">Accept {{.ValueText}} as the new value</button>
   <p class="field-hint">Only if the meter was replaced or reset. Readings from {{.ValueText}} up are then published.</p>
+</form>{{else}}<form method="post" action="{{watchURL $.Base $.Name "/accept-rise"}}" class="accept-form">
+  <input type="hidden" name="value" value="{{.Value}}">
+  <button type="submit" class="btn btn-outline">Accept {{.ValueText}} as the new value</button>
+  <p class="field-hint">Only if the meter really shows {{.ValueText}}. Readings from it up are then published.</p>
 </form>{{end}}{{end}}{{end}}
 </div>{{end}}
 {{/* Whether alerts are getting out (deliveryFor in web.go). A failure

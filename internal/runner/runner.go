@@ -92,6 +92,12 @@ type Runner struct {
 	// crashes is the current run of crashes (crashed, endTick).
 	crashes crashRun
 
+	// OnReport, when set, hears the watch's Report (report.go) after a
+	// poll that changed it, and after the first. Keep it fast: it runs on
+	// the poll goroutine.
+	OnReport func(rp Report)
+	rep      reporter
+
 	// outbox feeds the sender goroutine Run starts, so a slow or dead
 	// notification service never holds up the next poll. nil outside Run
 	// (Tick driven directly, as the tests do): alerts are then sent inline.
@@ -199,9 +205,13 @@ func New(w config.Watch, src source.Source, engine ocr.Engine, notifier notify.N
 		store: store, eval: eval, logf: logf,
 		health: health.New(w.HealthAfter), baseIvl: base, maxIvl: time.Duration(w.MaxInterval),
 		wake: make(chan struct{}, 1), clock: realClock{}}
+	// The evaluator reads the runner's clock (a counter times a rise by
+	// it), which a test can swap for internal/fakeclock before Run.
+	eval.Now = func() time.Time { return r.clock.Now() }
 	if err := r.setupGate(); err != nil {
 		return nil, err
 	}
+	r.restoreClean(time.Now())
 	r.restoreState(time.Now())
 	r.restoreHealth()
 	r.restoreCounter()
@@ -321,6 +331,7 @@ func (r *Runner) Tick(ctx context.Context) (trigger.Event, error) {
 	r.endTick()
 	r.notePollTime(r.clock.Now().Sub(start), err)
 	r.noteCondition()
+	r.noteReport(ctx, ev, err)
 	if r.resendTaken != nil {
 		// The condition was seen clear before it fired again: the next
 		// fire is news, for every URL.

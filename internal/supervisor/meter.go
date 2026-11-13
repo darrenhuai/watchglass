@@ -7,7 +7,8 @@ import (
 	"github.com/darrenhuai/watchglass/internal/runner"
 )
 
-// ErrNotRunning is AcceptLower's answer for a watch that isn't running.
+// ErrNotRunning is AcceptLower's and AcceptRise's answer for a watch that
+// isn't running.
 var ErrNotRunning = errors.New("the watch isn't running")
 
 // Value is the running watch's published number and what its counter is
@@ -32,6 +33,18 @@ func (s *Supervisor) AcceptLower(name string, v float64) error {
 		return ErrNotRunning
 	}
 	return h.r.AcceptLower(v)
+}
+
+// AcceptRise hands the running watch's counter a rise it held back, to
+// take as its new last value (runner.AcceptRise).
+func (s *Supervisor) AcceptRise(name string, v float64) error {
+	s.mu.Lock()
+	h, ok := s.running[name]
+	s.mu.Unlock()
+	if !ok {
+		return ErrNotRunning
+	}
+	return h.r.AcceptRise(v)
 }
 
 // History is the history database the watches record into, nil when

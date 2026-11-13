@@ -122,6 +122,13 @@ type Publisher struct {
 	dupClient bool
 	strayCh   chan struct{}
 
+	// reports is each watch's last Report by watch name (OnReport), kept
+	// on the caller's goroutine under repMu and applied by the worker
+	// (applyReport), so a Report that came before Sync knew the watch, or
+	// whose job a full queue dropped, still reaches Home Assistant.
+	repMu   sync.Mutex
+	reports map[string]Report
+
 	// haState is the last status Home Assistant announced ("online" or
 	// "offline"; empty until it says one), for Status. haCh tells the
 	// worker a live one arrived; buffered to 1.
@@ -171,6 +178,7 @@ func newPublisher(cfg config.MQTT, logf func(string, ...any)) *Publisher {
 		lastCfg: map[string]map[string][]byte{}, cleared: map[string]map[string][]byte{},
 		sweepSettle: straySettle, warned: map[string]bool{}, run: newRunID(),
 		strays:  map[string]map[string][]byte{},
+		reports: map[string]Report{},
 		owners:  map[string]ownerRecord{},
 		strayCh: make(chan struct{}, 1),
 		haCh:    make(chan struct{}, 1),
@@ -298,6 +306,7 @@ func (p *Publisher) entities(w config.Watch, slug string) []discoveryEntity {
 	}
 	reading := common("reading", "Reading")
 	reading["state_topic"] = base + "/reading"
+	p.perWatch(reading, slug)
 
 	healthCfg := common("health", "Health")
 	healthCfg["state_topic"] = base + "/health"
@@ -314,9 +323,23 @@ func (p *Publisher) entities(w config.Watch, slug string) []discoveryEntity {
 	camera := common("snapshot", "Snapshot")
 	camera["topic"] = base + "/snapshot"
 
+	// The Problem sensor (report.go): on while the value is held, the
+	// gate stays closed, the camera moved or the reading is stale, with
+	// the reason and since in its attributes. It keeps the global
+	// availability only: a stale reading is one of the problems it shows.
+	// State and attributes share one JSON message (problemState), so HA
+	// changes them together.
+	problem := common("problem", "Problem")
+	problem["state_topic"] = base + "/problem"
+	problem["value_template"] = "{{ value_json.state }}"
+	problem["device_class"] = "problem"
+	problem["json_attributes_topic"] = base + "/problem"
+	problem["json_attributes_template"] = "{{ value_json.attributes | tojson }}"
+
 	out := []discoveryEntity{
 		{"sensor", "reading", reading},
 		{"binary_sensor", "health", healthCfg},
+		{"binary_sensor", "problem", problem},
 	}
 	if hasEntity(w, "motion") {
 		out = append(out, discoveryEntity{"binary_sensor", "motion", motion})
@@ -334,9 +357,25 @@ func (p *Publisher) entities(w config.Watch, slug string) []discoveryEntity {
 		if w.DeviceClass != "" {
 			value["device_class"] = w.DeviceClass
 		}
+		p.perWatch(value, slug)
 		out = append(out, discoveryEntity{"sensor", "value", value})
 	}
 	return out
+}
+
+// perWatch gives an entity's config the watch's own availability topic
+// besides watchglass's, with availability_mode all: the entity is
+// unavailable while watchglass is stopped, as before, and also while the
+// watch is down or its reading is stale (report.go). Home Assistant takes
+// either availability_topic or an availability list, never both, so the
+// list carries the global topic too.
+func (p *Publisher) perWatch(cfg map[string]any, slug string) {
+	delete(cfg, "availability_topic")
+	cfg["availability"] = []map[string]string{
+		{"topic": p.cfg.BaseTopic + "/status"},
+		{"topic": p.cfg.BaseTopic + "/" + slug + "/available"},
+	}
+	cfg["availability_mode"] = "all"
 }
 
 // optionalEntities are the entities a watch may not have (hasEntity),
@@ -370,12 +409,15 @@ func (p *Publisher) discoveryTopic(component, slug, object string) string {
 
 // stateTopics are the retained state topics, in the order a resync
 // publishes them. Motion is a pulse, not state: it is never retained.
-var stateTopics = []string{"reading", "value", "health", "snapshot"}
+// available is the watch's own availability (perWatch), problem its
+// Problem sensor (report.go).
+var stateTopics = []string{"reading", "value", "available", "health", "problem", "snapshot"}
 
 // allEntities are every discovery config a slug can have, for clearing.
 var allEntities = []struct{ component, object string }{
 	{"sensor", "reading"}, {"binary_sensor", "health"},
 	{"binary_sensor", "motion"}, {"camera", "snapshot"}, {"sensor", "value"},
+	{"binary_sensor", "problem"},
 }
 
 // Sync reconciles retained discovery configs with the given watch list:
@@ -416,6 +458,16 @@ func (p *Publisher) sync(watches []config.Watch) {
 		if connected {
 			p.publishDiscovery(w, slug)
 		}
+		// A watch's Report can come before Sync knows the watch (at boot
+		// the runners start while the first Sync is queued): it is kept by
+		// name and applied here. A watch Sync already knew under this slug
+		// has its Reports' own jobs queued in order (OnReport); applying
+		// the newest here could put it ahead of a reading still queued.
+		if p.slugs[w.Name] != slug {
+			if rp, ok := p.lastReport(w.Name); ok {
+				p.applyReport(slug, rp)
+			}
+		}
 	}
 	// Clear configs for watches that vanished (or lost their slug). A slug
 	// still claimed by any current watch must never be cleared, even if the
@@ -437,6 +489,16 @@ func (p *Publisher) sync(watches []config.Watch) {
 	p.slugs = nextSlugs
 	p.skipped = nextSkipped
 	p.mu.Unlock()
+	// A deleted (or renamed) watch's last Report goes with it, so a new
+	// watch that takes the name later doesn't start out with the old
+	// one's Problem or availability.
+	p.repMu.Lock()
+	for name := range oldSlugs {
+		if _, ok := nextSlugs[name]; !ok && !nextSkipped[name] {
+			delete(p.reports, name)
+		}
+	}
+	p.repMu.Unlock()
 
 	for name, slug := range oldSlugs {
 		if still, ok := nextSlugs[name]; ok && still == slug {
@@ -613,10 +675,19 @@ func (p *Publisher) onRetainedConfig(topic string, payload []byte, retained bool
 	var cfg struct {
 		UniqueID          string `json:"unique_id"`
 		AvailabilityTopic string `json:"availability_topic"`
+		Availability      []struct {
+			Topic string `json:"topic"`
+		} `json:"availability"`
 	}
-	if json.Unmarshal(payload, &cfg) != nil ||
-		cfg.AvailabilityTopic != p.cfg.BaseTopic+"/status" ||
-		!strings.HasPrefix(cfg.UniqueID, "watchglass_"+slug+"_") {
+	if json.Unmarshal(payload, &cfg) != nil || !strings.HasPrefix(cfg.UniqueID, "watchglass_"+slug+"_") {
+		return
+	}
+	// A Value or Reading config lists its topics (perWatch).
+	status := cfg.AvailabilityTopic == p.cfg.BaseTopic+"/status"
+	for _, a := range cfg.Availability {
+		status = status || a.Topic == p.cfg.BaseTopic+"/status"
+	}
+	if !status {
 		return
 	}
 	p.strayMu.Lock()

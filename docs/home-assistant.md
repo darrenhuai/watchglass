@@ -1,6 +1,6 @@
 # Home Assistant
 
-watchglass talks to Home Assistant over MQTT, using HA's [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Add an `mqtt:` block to `config.yaml` and every watch shows up in HA as a device, with nothing to configure on the HA side. This page was last checked against Home Assistant 2026.11.0 with a Mosquitto broker.
+watchglass talks to Home Assistant over MQTT, using HA's [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Add an `mqtt:` block to `config.yaml` and every watch shows up in HA as a device, with nothing to configure on the HA side. This page was last checked against Home Assistant 2026.11.1 with a Mosquitto broker.
 
 ```yaml
 mqtt:
@@ -30,14 +30,38 @@ Each watch becomes a device named `watchglass <watch name>` with these entities:
 | Reading | sensor | The text read, once it has held (below). HA keeps 255 characters, so a longer reading is cut and ends in `…`. |
 | Value | sensor | `numeric` and `value` watches only: the number, which HA can graph and keep statistics for. |
 | Health | binary sensor (connectivity) | Online while frames are read, offline once the watch counts as down. Online from the first frame read. |
+| Problem | binary sensor (problem) | On while the value can't be trusted: a counter is holding a value back, the gate has been closed for 5 minutes or more, the camera moved or the box is out of view, or the reading is stale (`stale_after`, below). Its `reason` attribute says why in a few words, like "gate closed 15 min" or "held: 4790 kWh is lower than 4815 kWh", and `since` says when it started. The time in a reason counts in steps (each minute up to 5, then 10, 15, 20, 30 and 45 minutes, then hours), so HA's history gets a dozen rows in the first hour, not sixty. Off otherwise, with `since` saying when it went off, or, after watchglass starts, when it first said so. |
 | Motion | binary sensor (motion) | On for 30 seconds each time the trigger fires. A `value` watch never fires, so it has none. |
 | Snapshot | camera | The cropped region from the last fire, turned upright if the watch uses `rotate`. Empty until the watch first fires. A `value` watch never fires, so it has none. |
 
 HA puts the device name in front, so the Value of a watch called `boiler` is "watchglass boiler Value", with the entity ID `sensor.watchglass_boiler_value`.
 
-![A watch's device page in Home Assistant: Health, Motion, Reading, Snapshot and Value](img/ha-device.png)
+![A watch's device page in Home Assistant: Health, Motion, Problem, Reading, Snapshot and Value](img/ha-device.png)
 
 State is published with the retain flag, so it survives an HA restart. watchglass announces its own availability with an MQTT last-will message, so its entities go unavailable if it stops. It only publishes changes.
+
+### When the Value goes unavailable
+
+Every entity is unavailable while watchglass is stopped. The Value and the Reading are also unavailable while their watch is down (Health is off), and while the reading is stale when the watch has `stale_after`. Each has its own availability topic, `<base_topic>/<watch>/available`, besides `<base_topic>/status`, and HA shows it only when both say online. The other entities stay available, so Health and Problem can still say what is wrong.
+
+A display that goes dark keeps its last number in HA unless you say otherwise. A heat pump showing 9 W while it is off is worse than no number, so give such a watch `stale_after`: once no clean reading has come for that long, the Value shows as unavailable and Problem turns on with "no reading for 15 min". A `?`, a letter on a number, a blank frame, a closed gate and a failed grab all count as no reading. It is checked at each poll. When the display reads again, the Value comes back once the number in force was read after the dark spell: with `confirm: 3` that takes up to five readings, so HA never shows the old number as current. A counter comes back with the first clean reading, since its last total is still right:
+
+```yaml
+watches:
+  - name: heat-pump
+    source: http://192.168.1.61/snapshot.jpg
+    region: {x: 0.42, y: 0.31, w: 0.2, h: 0.08}
+    engine: sevenseg
+    unit: W
+    device_class: power
+    stale_after: 15m   # longer than the panel's normal dark spells
+    trigger:
+      type: value
+```
+
+watchglass keeps the last value all the same: a counter goes on from it, and HA gets it again when the watch comes back. After watchglass restarts, a watch with `stale_after` leaves HA as it was until it has a value read since the restart, or until it has had no clean reading for `stale_after`, so a display that was dark before the restart isn't shown as fresh in between. After a short stop (a Save, an update, a reboot: up to 15 minutes), that time counts from the last clean reading before the stop, so a display that is still dark stays unavailable and Problem keeps its `since`. After a longer stop it counts from the restart: the time watchglass was off isn't time without a reading. Set it longer than the display's longest normal dark spell, on the watch's page under **Polling** or in `config.yaml`.
+
+In the Energy dashboard, a gap counts no energy. While a counter's Value is unavailable, HA adds nothing for those hours; when it comes back, the rise since the last value HA had is added in the hour it comes back.
 
 Delete a watch and its device goes from HA too. A watch renamed in `config.yaml` is a new device with new entity IDs, so automations that used the old ones need the new ones; the old device goes away when watchglass starts again. If HA is stopped or away from the broker at that moment, the device goes when HA is back, as long as watchglass is still running then. A device left behind anyway can be deleted from its page in HA.
 
@@ -100,9 +124,9 @@ To put an electricity meter on the Energy dashboard:
 
 A water meter goes under **Water consumption** with `device_class: water`, and a gas meter under **Gas consumption** with `device_class: gas`.
 
-A counter never sends HA a lower value, and a rise above `max_rise` only after the readings agree on it ([rise limit](configuration.md#rise-limit)), so one misread frame can't add a year's energy to the dashboard. **After replacing a meter**, the new one starts low and the watch holds that back: press **Accept** under the held value on the watch's page. HA then sees the total drop, takes it as a new meter (that is what `total_increasing` means) and goes on adding from there; the energy used before stays in the statistics. HA counts the new meter from zero, so whatever it shows when you accept it is added once as used.
+A counter never sends HA a lower value, and a rise above `max_rise` only after the readings agree on it ([rise limit](configuration.md#rise-limit)), so one misread frame can't add a year's energy to the dashboard. A rise far faster than the meter can climb waits until you accept it: **after a camera froze** and then shows the meter well ahead in one poll, check the meter and press **Accept** under the held value on the watch's page. HA then adds that energy in one step. **After replacing a meter**, the new one starts low and the watch holds that back: press **Accept** under the held value on the watch's page. HA then sees the total drop, takes it as a new meter (that is what `total_increasing` means) and goes on adding from there; the energy used before stays in the statistics. HA counts the new meter from zero, so whatever it shows when you accept it is added once as used.
 
-**If a wrong high value got through** (a counter without `max_rise`, or a misread that lasted longer than the readings the limit needs), every right reading after it is lower, so the watch holds them all back. Accept the right value on the watch's page, then open **Statistics** in HA ([Settings → Tools → Statistics](https://my.home-assistant.io/redirect/developer_statistics/); **Developer tools → Statistics** on Home Assistant 2026.7 and older), find the watch's Value and adjust the sum at the spike: HA counts the accepted value from zero as a new meter, so without that the whole meter total, thousands of kWh, lands on the dashboard once. Give every meter a `max_rise` so this doesn't happen.
+**If a wrong high value got through** (a counter without `max_rise`, or a misread close enough to the real value to pass for the meter climbing), every right reading after it is lower, so the watch holds them all back. Accept the right value on the watch's page, then open **Statistics** in HA ([Settings → Tools → Statistics](https://my.home-assistant.io/redirect/developer_statistics/); **Developer tools → Statistics** on Home Assistant 2026.7 and older), find the watch's Value and adjust the sum at the spike: HA counts the accepted value from zero as a new meter, so without that the whole meter total, thousands of kWh, lands on the dashboard once. Give every meter a `max_rise` so this doesn't happen.
 
 ## Is it connected?
 

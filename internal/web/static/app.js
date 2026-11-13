@@ -1975,6 +1975,15 @@
     if (fsPreprocess) fsPreprocess.hidden = t === "pixel_change";
     // pixel_change reads no text, so it has no gate (the save drops it).
     if (fsGate) fsGate.hidden = t === "pixel_change";
+    // Nor does it ever read a value that could go stale (the save drops it).
+    // Disabled as well as hidden: a bad value left in a hidden field would
+    // block Save with nothing on screen to say why.
+    var rowStale = document.getElementById("row-staleafter");
+    if (rowStale) {
+      rowStale.hidden = t === "pixel_change";
+      var inStale = rowStale.querySelector("input");
+      if (inStale) inStale.disabled = t === "pixel_change";
+    }
     syncGateUI();
     // A number (numeric, value): Home Assistant's unit and class, and
     // whether it is a counter.

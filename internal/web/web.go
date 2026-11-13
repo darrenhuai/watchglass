@@ -115,12 +115,16 @@ type Server struct {
 	// frames caps the decoded frames the snapshot and Test routes hold at
 	// once (frameslot.go).
 	frames chan struct{}
-	// valueOf and acceptOf stand in for the supervisor's Value and
-	// AcceptLower in tests (meter.go); nil uses the supervisor's.
-	valueOf  func(name string) (runner.ValueStatus, bool)
-	acceptOf func(name string, v float64) error
+	// valueOf, acceptOf and acceptRiseOf stand in for the supervisor's
+	// Value, AcceptLower and AcceptRise in tests (meter.go); nil uses the
+	// supervisor's.
+	valueOf      func(name string) (runner.ValueStatus, bool)
+	acceptOf     func(name string, v float64) error
+	acceptRiseOf func(name string, v float64) error
 	// gateOf stands in for the supervisor's Gate in tests (gate.go).
 	gateOf func(name string) (runner.GateStatus, bool)
+	// reportOf stands in for the supervisor's Report in tests (stale.go).
+	reportOf func(name string) (runner.Report, bool)
 }
 
 func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *state.Registry, engines ocr.Engines, logf func(string, ...any)) (*Server, error) {
@@ -224,12 +228,13 @@ func (s *Server) Handler() http.Handler {
 	// A value watch's readings out, and a counter's accept (meter.go).
 	mux.HandleFunc("GET /watch/{name}/history.csv", s.historyCSV)
 	mux.HandleFunc("POST /watch/{name}/accept-lower", s.acceptLower)
+	mux.HandleFunc("POST /watch/{name}/accept-rise", s.acceptRise)
 	mux.HandleFunc("POST /watch/{name}/move-box", s.moveBox)
 	mux.HandleFunc("POST /watch/{name}/keep-box", s.keepBox)
 	// cop rejects cross-origin browser POSTs (via Sec-Fetch-Site, falling
 	// back to Origin-vs-Host) to the POST routes above — CSRF protection
 	// for /watch/new, /watch/{name}/test, /test-notify, /save, /delete,
-	// /accept-lower, /move-box and /keep-box
+	// /accept-lower, /accept-rise, /move-box and /keep-box
 	// (a cross-site page must not make watchglass post to URLs of its
 	// choosing any more than it may change the config).
 	// Non-browser clients (curl, scripts) send neither header and are
@@ -346,6 +351,9 @@ type indexRow struct {
 	// Moved is the position warning (drift.go) when the picture around
 	// the box has moved or can't be found: the row marker.
 	Moved *driftMark
+	// Stale says the watch has had no clean reading for stale_after
+	// (stale.go).
+	Stale *staleView
 }
 
 // agoText says how long ago something was, in the same words as app.js's
@@ -456,6 +464,7 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 			Status: s.statusFor(wc.Name, s.isRunning(wc.Name)),
 			Value:  s.valueFor(wc),
 			Gate:   s.gateFor(wc),
+			Stale:  s.staleFor(wc),
 		}
 		if t, ok := s.reg.LastFired(wc.Name); ok && !(has && latest.Fired) {
 			row.FiredAgo = agoText(now.Sub(t))
@@ -539,6 +548,9 @@ type liveData struct {
 	// Gate is what a gated watch's gate did on the last poll (gate.go),
 	// nil for a watch without one.
 	Gate *gateView
+	// Stale says the watch has had no clean reading for stale_after
+	// (stale.go), nil otherwise.
+	Stale *staleView
 	// Drift is the position warning and its actions (drift.go), nil
 	// when there is nothing to say.
 	Drift *driftView
@@ -574,6 +586,7 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		Value:    s.valueFor(wc),
 		Base:     s.base(r),
 		Gate:     s.gateFor(wc),
+		Stale:    s.staleFor(wc),
 		Drift:    s.driftFor(r, name),
 		Slow:     s.slowText(name, status),
 	})
@@ -1909,6 +1922,7 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 			w.HealthAfter = n
 		}
 	}
+	w.StaleAfter = staleFromForm(r, base, trig.Type, fail)
 	if prep, err := parsePreprocess(r, base.Preprocess.Rotate); err != nil {
 		field := "pp_threshold"
 		if strings.HasPrefix(err.Error(), "upscale") {
@@ -1978,7 +1992,7 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 // was submitted, shown back verbatim on a rejected save.
 func watchFormValues(r *http.Request) map[string]string {
 	v := map[string]string{}
-	for _, k := range []string{"tthreshold", "confirm", "cooldown", "interval", "max_interval", "health_after", "max_rise"} {
+	for _, k := range []string{"tthreshold", "confirm", "cooldown", "interval", "max_interval", "health_after", "stale_after", "max_rise"} {
 		v[k] = r.FormValue(k)
 	}
 	return v
