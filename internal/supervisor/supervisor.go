@@ -95,8 +95,9 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	// "sending" mark too; this covers a first Start after a boot or a
 	// Start that failed before the watch ever ran.
 	s.reg.ClearSending(w.Name)
-	// Nor has it crashed on a frame yet (OnCrash below).
+	// Nor has it crashed on a frame yet (OnCrash below), or polled slowly.
 	s.reg.ClearCrash(w.Name)
+	s.reg.SetSlow(w.Name, "")
 	var notifier notify.Notifier
 	if len(w.Notify) > 0 {
 		n, err := notify.NewShoutrrr(w.Notify)
@@ -224,6 +225,9 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 		s.reg.SetCrash(name, state.Crash{Message: ce.Error(), Since: ce.First})
 	}
 	r.OnCrashEnd = func() { s.reg.ClearCrash(name) }
+	// Polls that take longer than the interval (runner slow.go): the page
+	// says so until they fit again.
+	r.OnSlow = func(msg string) { s.reg.SetSlow(name, msg) }
 	// Delivery reports come from the runner's sender goroutine, which may
 	// still be finishing an alert after Stop. Only the watch's current run
 	// reports: a straggler from before a Save & restart (possibly about
@@ -286,6 +290,8 @@ func (s *Supervisor) Stop(name string) {
 	}
 	h.cancel()
 	<-h.done
+	// Its last poll may have said it was slow on the way out.
+	s.reg.SetSlow(name, "")
 }
 
 func (s *Supervisor) Restart(ctx context.Context, w config.Watch) error {

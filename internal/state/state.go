@@ -102,6 +102,8 @@ type Registry struct {
 	restored map[string]Restored
 	// crash is each watch's crash since its last reading, if any.
 	crash map[string]Crash
+	// slow is each watch's slow-poll warning, if any (slow.go).
+	slow map[string]string
 }
 
 // Restored is a watch's last fire from before watchglass started, as its
@@ -115,7 +117,8 @@ type Restored struct {
 func New(n int) *Registry {
 	return &Registry{n: n, buf: map[string][]Sample{}, health: map[string]Health{}, fired: map[string]time.Time{},
 		delivery: map[string]Delivery{}, sending: map[string]time.Time{},
-		live: map[string]time.Time{}, restored: map[string]Restored{}, crash: map[string]Crash{}}
+		live: map[string]time.Time{}, restored: map[string]Restored{}, crash: map[string]Crash{},
+		slow: map[string]string{}}
 }
 
 func (r *Registry) Add(watch string, s Sample) {
@@ -227,6 +230,7 @@ func (r *Registry) Drop(watch string) {
 	delete(r.live, watch)
 	delete(r.restored, watch)
 	delete(r.crash, watch)
+	delete(r.slow, watch)
 }
 
 // SetCrash records that watch's poll crashed, as the runner reports it.

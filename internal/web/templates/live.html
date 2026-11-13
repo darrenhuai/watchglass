@@ -70,6 +70,9 @@
      for a frame or a few (the value was skipped), or shut long enough to
      say so plainly. */}}
 {{with .Gate}}<p class="gate-status{{if .Long}} gate-status-long{{else if not .Open}} gate-status-closed{{end}}"><span class="gate-swatch" aria-hidden="true"></span><span>{{.Text}}{{if and (not .Open) (not .Long) $.Recent}} The latest reading above is from the last open frame.{{end}}</span></p>{{end}}
+{{/* Five polls in a row took longer than the interval (runner slow.go):
+     the machine can't keep up, so readings come later than it says. */}}
+{{with .Slow}}<p class="slow-status">{{.}}</p>{{end}}
 </div>
 {{/* Its own block, apart from .live-status, which app.js swaps on every
      reading: the accept button lost its focus within a poll or two, and

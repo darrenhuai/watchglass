@@ -118,6 +118,13 @@ type Runner struct {
 	// moved (drift.go); isMoved mirrors its verdict, for cond.
 	Drift   *drift.Tracker
 	isMoved bool
+	// OnSlow, when set, hears the slow-poll warning (slow.go) when it
+	// changes: the warning, the same warning with a new figure for how
+	// long polls take, or "" when polls fit the interval again. It runs
+	// on the poll goroutine; keep it fast.
+	OnSlow func(msg string)
+	slow   slowPolls
+
 	// resendTaken is the notify URLs (by urlKey) that took the last
 	// fire's alert before the restart, when the rest hadn't and the
 	// condition still held at the stop: the first fire after the restart
@@ -309,8 +316,10 @@ func (r *Runner) Run(ctx context.Context) {
 // (the zero Event when the poll produced no evaluation, e.g. the pixel
 // baseline frame). Exported so tests can drive it deterministically.
 func (r *Runner) Tick(ctx context.Context) (trigger.Event, error) {
+	start := r.clock.Now()
 	ev, err := r.tick(ctx)
 	r.endTick()
+	r.notePollTime(r.clock.Now().Sub(start), err)
 	r.noteCondition()
 	if r.resendTaken != nil {
 		// The condition was seen clear before it fired again: the next
