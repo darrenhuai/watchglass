@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"html"
 	"image"
 	"net/http"
 	"net/url"
@@ -14,7 +15,9 @@ import (
 
 	"github.com/darrenhuai/watchglass/internal/config"
 	"github.com/darrenhuai/watchglass/internal/drift"
+	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/runner"
 	"github.com/darrenhuai/watchglass/internal/source"
 	"github.com/darrenhuai/watchglass/internal/state"
 	"github.com/darrenhuai/watchglass/internal/supervisor"
@@ -109,14 +112,26 @@ func TestMovedWarningOnLiveAndDashboard(t *testing.T) {
 		t.Errorf("lost: dashboard marker; body:\n%s", body)
 	}
 
-	// Too plain to go by: a note on Live, no warning, no marker.
-	s.sup.Drift.Set("clock", drift.Status{State: drift.Unusable})
-	_, body = get(t, s.Handler(), "/watch/clock/live")
-	if !strings.Contains(body, `<p class="drift-note">watchglass can't tell from the area around this box whether the camera moves: it is too plain, or changes too much.</p>`) || strings.Contains(body, "drift-warn") {
-		t.Errorf("unusable: live fragment; body:\n%s", body)
-	}
-	if _, body = get(t, s.Handler(), "/"); strings.Contains(body, "drift-mark") {
-		t.Errorf("unusable: dashboard has a marker; body:\n%s", body)
+	// Too plain to go by, for now: a note on Live that says it tries
+	// again, no warning, no marker. Too little around the box, and a
+	// picture that repeats, have notes of their own.
+	for _, c := range []struct {
+		st   drift.Status
+		note string
+	}{
+		{drift.Status{State: drift.Unusable}, "watchglass can't tell from the area around this box whether the camera moves: it is too plain right now, or changes too much. It tries again in a few minutes."},
+		{drift.Status{State: drift.Unusable, Small: true}, "watchglass can't tell whether the camera moves: this box leaves too little of the picture around it."},
+		{drift.Status{State: drift.Unusable, Repeats: true}, "The picture around this box repeats, so a move is uncertain: watchglass doesn't say the camera moved, and can't move the box with it. It tries again in a few minutes."},
+		{drift.Status{State: drift.Steady, Repeats: true}, "The picture around this box repeats, so a move is uncertain: watchglass doesn't say the camera moved, and can't move the box with it."},
+	} {
+		s.sup.Drift.Set("clock", c.st)
+		_, body = get(t, s.Handler(), "/watch/clock/live")
+		if !strings.Contains(body, `<p class="drift-note">`+html.EscapeString(c.note)+`</p>`) || strings.Contains(body, "drift-warn") {
+			t.Errorf("%+v: live fragment lacks %q; body:\n%s", c.st, c.note, body)
+		}
+		if _, body = get(t, s.Handler(), "/"); strings.Contains(body, "drift-mark") {
+			t.Errorf("%+v: dashboard has a marker; body:\n%s", c.st, body)
+		}
 	}
 
 	s.sup.Drift.Set("clock", drift.Status{State: drift.Steady})
@@ -328,5 +343,112 @@ func TestDeleteForgetsThePosition(t *testing.T) {
 	}
 	if st, ok := s.sup.Drift.Status("clock"); ok {
 		t.Errorf("board still has %+v for the deleted watch", st)
+	}
+}
+
+// readsOnBoard makes the board hear n polls whose readings were rd, as the
+// watch's own check would: the test's watch never sends a frame.
+func readsOnBoard(t *testing.T, s *Server, rd drift.Read, n int) {
+	t.Helper()
+	w, _ := s.findWatch("clock")
+	tr := s.sup.Drift.Tracker(w, nil, t.Logf)
+	img := image.NewRGBA(image.Rect(0, 0, 64, 48))
+	at := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < n; i++ {
+		at = at.Add(5 * time.Second)
+		tr.Observe(img, at, rd)
+	}
+}
+
+const unreadNote = "The moved box doesn&#39;t read. It may sit a pixel off the digits"
+
+// A move can leave the box a pixel off the digits, and then the watch
+// reads '?' from then on with nothing to say why (gap-G4-1). When the box
+// read cleanly before "Move the box with it" and its first readings after
+// are all unsure, the Live panel says so and points at the arrow keys and
+// Test. A moved box that reads says nothing, and the note goes with the
+// first clean reading.
+func TestMovedBoxThatDoesntReadSaysSo(t *testing.T) {
+	for _, after := range []drift.Read{drift.ReadBad, drift.ReadClean} {
+		s, _ := newMoveServer(t)
+		readsOnBoard(t, s, drift.ReadClean, 3)
+		s.sup.Drift.Set("clock", movedStatus)
+		if resp, body := postForm(t, s.Handler(), "/watch/clock/move-box", url.Values{"dx": {"16"}, "dy": {"-8"}}); resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("status = %d; body: %s", resp.StatusCode, body)
+		}
+		readsOnBoard(t, s, after, 3)
+		_, body := get(t, s.Handler(), "/watch/clock/live")
+		if got := strings.Contains(body, unreadNote); got != (after == drift.ReadBad) {
+			t.Errorf("readings after the move %v: note shown %v; body:\n%s", after, got, body)
+		}
+		if after == drift.ReadBad {
+			readsOnBoard(t, s, drift.ReadClean, 1)
+			if _, body = get(t, s.Handler(), "/watch/clock/live"); strings.Contains(body, unreadNote) {
+				t.Errorf("the note stayed after a clean reading")
+			}
+		}
+	}
+	// A box that didn't read cleanly before the move says nothing after.
+	s, _ := newMoveServer(t)
+	readsOnBoard(t, s, drift.ReadBad, 3)
+	s.sup.Drift.Set("clock", movedStatus)
+	postForm(t, s.Handler(), "/watch/clock/move-box", url.Values{"dx": {"16"}, "dy": {"-8"}})
+	readsOnBoard(t, s, drift.ReadBad, 3)
+	if _, body := get(t, s.Handler(), "/watch/clock/live"); strings.Contains(body, unreadNote) {
+		t.Errorf("a box that never read says the moved box doesn't read")
+	}
+}
+
+// "Move the box with it" hands the watch's saved trigger state to the
+// moved box, so its restart carries on instead of starting fresh.
+func TestMoveTheBoxCarriesTheTriggerState(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte(commentedConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := history.Open(filepath.Join(t.TempDir(), "h.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	before := cfg.Watches[0]
+	fired := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := store.Record("clock", time.Now(), "12", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveTriggerState("clock", history.TriggerState{Fingerprint: runner.Fingerprint(before), LastFired: fired,
+		Stable: "met", HasStable: true, Delivered: true}); err != nil {
+		t.Fatal(err)
+	}
+	engines := ocr.Engines{Tesseract: fakeDetailed{}}
+	reg := state.New(5)
+	sup := supervisor.New(store, reg, engines, t.Logf)
+	sup.NewSource = func(w config.Watch) (source.Source, error) { return stillSource{}, nil }
+	t.Cleanup(sup.StopAll)
+	s, err := New(cfgPath, cfg, sup, reg, engines, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Start(context.Background(), before); err != nil {
+		t.Fatal(err)
+	}
+	s.sup.Drift.Set("clock", movedStatus)
+	if resp, body := postForm(t, s.Handler(), "/watch/clock/move-box", url.Values{"dx": {"16"}, "dy": {"-8"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("status = %d; body: %s", resp.StatusCode, body)
+	}
+	moved, _ := s.findWatch("clock")
+	row, ok, err := store.LoadTriggerState("clock")
+	if err != nil || !ok {
+		t.Fatalf("row: %v %v", ok, err)
+	}
+	if row.Fingerprint != runner.Fingerprint(moved) || !row.LastFired.Equal(fired) || !row.Delivered || !row.HasStable {
+		t.Errorf("saved trigger state after the move: %+v; want the moved box's fingerprint with the fire kept", row)
+	}
+	if rf, ok := reg.RestoredFire("clock"); !ok || !rf.TS.Equal(fired) {
+		t.Errorf("the restarted watch doesn't know it fired: %+v %v", rf, ok)
 	}
 }

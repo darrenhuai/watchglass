@@ -118,6 +118,30 @@ func Fingerprint(w config.Watch) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CarryState hands watch from's saved trigger state (when it last fired,
+// what it had settled on, whether that alert went out) to to, the same
+// watch with its box moved with the picture ("Move the box with it"). The
+// region is part of the fingerprint, so without this the restart would
+// start fresh and a condition that already fired would fire again inside
+// its cooldown; the box followed the camera, the question is the same. A
+// region changed by hand still starts fresh. Call it with the watch
+// stopped, before it starts again. A row about another question, or none,
+// is left alone.
+func CarryState(store *history.Store, from, to config.Watch) error {
+	if store == nil {
+		return nil
+	}
+	row, ok, err := store.LoadTriggerState(from.Name)
+	if err != nil || !ok {
+		return err
+	}
+	if fp := Fingerprint(from); fp == "" || row.Fingerprint != fp {
+		return nil
+	}
+	row.Fingerprint = Fingerprint(to)
+	return store.SaveTriggerState(to.Name, row)
+}
+
 // clockSlack is how far in the future a saved fire time may be before it
 // is taken as written under a wrong clock.
 const clockSlack = time.Minute

@@ -591,10 +591,11 @@ func TestDemoFramesDontMove(t *testing.T) {
 
 // A box with too little around it (one that fills the frame), or one on
 // a plain wall, isn't checked: the page notes it once, the log says so
-// once, and it stays that way however many clean readings follow, until
-// the watch is saved or restarted or a new picture is asked for. It used
-// to learn again every few polls, logging the same line each time and
-// making the page's note blink.
+// once, and the page keeps saying so however many clean readings follow,
+// while the check tries again every 5 minutes (TestUnusableTriesAgain-
+// AfterFiveMinutes) or a new picture is asked for. It used to learn again
+// every few polls, logging the same line each time and making the page's
+// note blink.
 func TestTooPlainStaysUnusableAndSaysSoOnce(t *testing.T) {
 	photo := sony(t)
 	wall := func(seed int64) image.Image {

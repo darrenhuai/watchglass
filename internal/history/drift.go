@@ -52,6 +52,11 @@ type driftMeta struct {
 	Shake float64   `json:"shake"`
 	// MovedSince: lost after a move (drift.Saved).
 	MovedSince time.Time `json:"moved_since,omitzero"`
+	// Pitch and Widened: the reference is the whole frame because the
+	// box's margin showed lines of text (drift.Reference); absent in rows
+	// saved before they were kept, and in rows of a margin that isn't text.
+	Pitch   float64 `json:"pitch,omitzero"`
+	Widened bool    `json:"widened,omitzero"`
 }
 
 func rect4(r image.Rectangle) [4]int  { return [4]int{r.Min.X, r.Min.Y, r.Max.X, r.Max.Y} }
@@ -68,7 +73,8 @@ func (s *Store) SaveDrift(watch string, sv drift.Saved) error {
 	}
 	m := driftMeta{Key: sv.Key, FrameW: sv.Ref.FrameW, FrameH: sv.Ref.FrameH, Box: rect4(sv.Ref.Box), Area: rect4(sv.Ref.Area),
 		Scale: sv.Ref.Scale, W: sv.Ref.W, H: sv.Ref.H, BaseX: sv.BaseX, BaseY: sv.BaseY, MeanX: sv.MeanX, MeanY: sv.MeanY,
-		State: string(sv.State), DX: sv.DX, DY: sv.DY, Since: sv.Since, Shake: sv.Shake, MovedSince: sv.MovedSince}
+		State: string(sv.State), DX: sv.DX, DY: sv.DY, Since: sv.Since, Shake: sv.Shake, MovedSince: sv.MovedSince,
+		Pitch: sv.Ref.Pitch, Widened: sv.Ref.Widened}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -97,7 +103,7 @@ func (s *Store) LoadDrift(watch string) (drift.Saved, bool, error) {
 	}
 	return drift.Saved{Key: m.Key, BaseX: m.BaseX, BaseY: m.BaseY, MeanX: m.MeanX, MeanY: m.MeanY, State: drift.State(m.State), DX: m.DX, DY: m.DY, Since: m.Since, Shake: m.Shake, MovedSince: m.MovedSince,
 		Ref: drift.Reference{FrameW: m.FrameW, FrameH: m.FrameH, Box: unrect(m.Box), Area: unrect(m.Area),
-			Scale: m.Scale, W: m.W, H: m.H, Gray: gray}}, true, nil
+			Scale: m.Scale, W: m.W, H: m.H, Gray: gray, Pitch: m.Pitch, Widened: m.Widened}}, true, nil
 }
 
 // KeepDrift deletes the saved position check of every watch not named
