@@ -89,8 +89,14 @@ func TestSyncPublishesDiscoveryConfigs(t *testing.T) {
 	if payload["unique_id"] != "watchglass_printer-lcd_reading" {
 		t.Errorf("unique_id = %v", payload["unique_id"])
 	}
-	if payload["availability_topic"] != "watchglass/status" {
-		t.Errorf("availability_topic = %v", payload["availability_topic"])
+	// The Reading is unavailable while watchglass is stopped, as it was,
+	// and also while its watch is down or stale (M2.1): Home Assistant
+	// takes availability_topic or a list, never both.
+	if payload["availability_topic"] != nil {
+		t.Errorf("availability_topic = %v, want it in the availability list", payload["availability_topic"])
+	}
+	if got, _ := json.Marshal(payload["availability"]); string(got) != `[{"topic":"watchglass/status"},{"topic":"watchglass/printer-lcd/available"}]` || payload["availability_mode"] != "all" {
+		t.Errorf("availability = %s, mode %v", got, payload["availability_mode"])
 	}
 	dev, ok := payload["device"].(map[string]any)
 	if !ok {
@@ -142,8 +148,9 @@ func TestSyncSkipsSlugCollisions(t *testing.T) {
 			count++
 		}
 	}
-	if count != 4 {
-		t.Errorf("expected exactly 4 configs for the first watch, got %d", count)
+	// reading, health, problem, motion, snapshot
+	if count != 5 {
+		t.Errorf("expected exactly 5 configs for the first watch, got %d", count)
 	}
 	if len(logged) == 0 {
 		t.Error("collision must be logged")

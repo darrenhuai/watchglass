@@ -38,6 +38,10 @@ func (p *Publisher) OnEvent(watch string, ev trigger.Event, png []byte) {
 	if healthKnown && !ev.HasSettled && !ev.HasValue && !ev.Fired {
 		return // nothing HA would see changed
 	}
+	// The watch's Report as of this event (report.go): the runner hands
+	// the poll's Report over after its event, so this is the one from
+	// before it.
+	rp, hasReport := p.lastReport(watch)
 	p.enqueue(watch, func() {
 		// A Sync between the enqueue and now may have renamed or removed
 		// the watch; its old slug's topics were cleared and must stay so.
@@ -52,6 +56,10 @@ func (p *Publisher) OnEvent(watch string, ev trigger.Event, png []byte) {
 		}
 		if ev.HasValue {
 			p.setState(slug, "value", []byte(strconv.FormatFloat(ev.Value, 'f', -1, 64)))
+		}
+		// Heals a Report whose own job a full queue dropped (report.go).
+		if hasReport {
+			p.applyReport(slug, rp)
 		}
 		if !ev.Fired {
 			return

@@ -165,8 +165,12 @@ type Watch struct {
 	MaxInterval Duration `yaml:"max_interval,omitempty"`
 	// HealthAfter is how many consecutive grab failures mark a stream down
 	// (and send one notification). Defaults to 3.
-	HealthAfter int    `yaml:"health_after,omitempty"`
-	Region      Region `yaml:"region"`
+	HealthAfter int `yaml:"health_after,omitempty"`
+	// StaleAfter is how long the watch may go without a clean reading
+	// before Home Assistant shows its value as unavailable (stale.go).
+	// Zero, the default, is off.
+	StaleAfter Duration `yaml:"stale_after,omitempty"`
+	Region     Region   `yaml:"region"`
 	// Gate, when set, reads the value only on frames where a second box
 	// (a code like 1.8.0) matches a pattern (see gate.go). After Region,
 	// so a UI save writes a new gate right under the region.
@@ -583,6 +587,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("watch %q: %w", w.Name, err)
 		}
 		if err := checkCounter(*w); err != nil {
+			return fmt.Errorf("watch %q: %w", w.Name, err)
+		}
+		if err := checkStale(*w); err != nil {
 			return fmt.Errorf("watch %q: %w", w.Name, err)
 		}
 		if err := checkPreprocess(w.Preprocess, "preprocess"); err != nil {

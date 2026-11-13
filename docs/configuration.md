@@ -38,6 +38,7 @@ watches:
 | `interval` | `5s` | Time between polls. At least `1s`. |
 | `max_interval` | off | Adaptive polling: back off up to this while nothing changes ([sources.md](sources.md#adaptive-polling)). On a watch with a `gate`, a skipped poll counts as a change ([cycling displays](#a-display-that-cycles-through-values)). |
 | `health_after` | `3` | Failed polls in a row (no frame, or the engine errored) before the watch counts as down and sends one alert. A frame that reads as blank is a normal poll. |
+| `stale_after` | off | With no clean reading for this long (a dark or unreadable display, a closed gate, a camera that is down), Home Assistant shows the Value and Reading as unavailable until the next one ([home-assistant.md](home-assistant.md#when-the-value-goes-unavailable)). At least `interval`, and at least `max_interval` when that is set (it is checked at each poll); not on `pixel_change`. |
 | `region` | required | The box to read, as fractions of the frame: `x` and `y` of the top-left corner, `w` and `h` its size, all 0 to 1. Drawing it in the UI fills these in. |
 | `preprocess` | off | Adjustments before reading text (below). |
 | `engine` | `tesseract` | How text is read: `tesseract`, `sevenseg` or `rapidocr` (below). |

@@ -70,6 +70,8 @@
      for a frame or a few (the value was skipped), or shut long enough to
      say so plainly. */}}
 {{with .Gate}}<p class="gate-status{{if .Long}} gate-status-long{{else if not .Open}} gate-status-closed{{end}}"><span class="gate-swatch" aria-hidden="true"></span><span>{{.Text}}{{if and (not .Open) (not .Long) $.Recent}} The latest reading above is from the last open frame.{{end}}</span></p>{{end}}
+{{/* No clean reading for stale_after (stale.go staleFor). */}}
+{{with .Stale}}<p class="gate-status gate-status-long stale-status"><span class="gate-swatch" aria-hidden="true"></span><span>{{.Text}}</span></p>{{end}}
 </div>
 {{/* Its own block, apart from .live-status, which app.js swaps on every
      reading: the accept button lost its focus within a poll or two, and
