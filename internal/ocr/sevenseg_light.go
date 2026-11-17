@@ -104,7 +104,7 @@ func withFlatLight(g grayImg, best reading) reading {
 	if clean {
 		return doubtWhereFlatDiffers(r, best)
 	}
-	if len(r.glyphs) == 0 || spelled(r) == spelled(best) || dashesLose(r, best) || flatGhosts(r, best) || lostEdge(f, win, thr[primary], r, best) {
+	if len(r.glyphs) == 0 || spelled(r) == spelled(best) || dashesLose(r, best) || flatGhosts(r, best) || lostEdge(f, win, thr[primary], r, best) || weakWhereUnread(r, best) {
 		return best
 	}
 	if r.score > best.score || len(best.glyphs) == 0 {
@@ -137,6 +137,9 @@ func spelled(r reading) string {
 	b := make([]byte, len(r.glyphs))
 	for i, gl := range r.glyphs {
 		b[i] = gl.ch
+		if gl.doubt {
+			b[i] = '?' // a point no threshold showed (missedPoints)
+		}
 	}
 	return string(b)
 }
@@ -149,6 +152,28 @@ func readClean(r reading) bool {
 		}
 	}
 	return len(r.glyphs) > 0
+}
+
+// weakWhereUnread reports whether the flattened reading r spells a digit
+// it read below UnsureDigit, with nothing else it could be, where best has
+// a '?' that doubtElsewhere made: flattening read nothing there that best
+// couldn't, and the digit would show as read. A small 10 after 12:34, which
+// best read 8 at 0 and so '?', read 8 at 0 and 1 flattened: 12:3481. Any
+// other '?' is left to the flattened read as before: a weak digit there is
+// often right (the glare and shadow probes lost two dozen right readings
+// when every '?' counted).
+func weakWhereUnread(r, best reading) bool {
+	for _, o := range r.glyphs {
+		if !o.numeral() || o.conf >= UnsureDigit || o.unsure() {
+			continue
+		}
+		for _, b := range best.glyphs {
+			if b.doubted && overlapX(o, b) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // flatGhosts reports whether the flattened reading r lit the unlit

@@ -58,7 +58,9 @@ type Event struct {
 	Value    float64
 	HasValue bool
 	// Unsure is ObserveRead's unsure: a '?' in Reading is a digit the
-	// decoder saw and wasn't sure of, which no pattern matches.
+	// decoder saw and wasn't sure of, which no pattern matches. It is also
+	// set on a numeric or value watch's number held back for its form
+	// (offShape), which the watch skips the same way.
 	Unsure bool
 	// Held is set when a counter's Value was held back (counter.go): it
 	// went down, or rose more than the rise limit allows. HasValue and
@@ -102,6 +104,17 @@ type Evaluator struct {
 	lastText string
 	textRun  int
 	nums     []numRead
+	// shape is the form of the number Value settled on, once it has
+	// (hasShape); run is the numbers read in a row since in another form,
+	// all in that one (runShape), oldest first; blank counts the readings
+	// in a row with no number in them. See offShape.
+	// ref is the Value last settled, which near compares a number with.
+	shape    numShape
+	hasShape bool
+	run      []numRead
+	runShape numShape
+	blank    int
+	ref      float64
 	// pixText is pixel_change's held Settled reading (hasPix once there
 	// is one), pixAbove the side of Threshold it was on and pixAt when it
 	// was taken.
@@ -297,11 +310,12 @@ func (e *Evaluator) ObserveText(s string) Event {
 // whatever the pattern says, as numeric does: a 52 whose 5 is half lit by
 // glare reads "?2", and that is not a fault code.
 func (e *Evaluator) ObserveRead(s string, unsure bool) Event {
-	ev, quiet := e.observeText(s, unsure)
-	ev.Unsure = unsure
+	off := e.offShape(s)
+	ev, quiet := e.observeText(s, unsure, off)
+	ev.Unsure = unsure || off
 	switch {
 	case e.cfg.Type == "numeric" || e.cfg.Type == "value":
-		e.settleNumber(&ev, s)
+		e.settleNumber(&ev, s, off)
 	case quiet:
 		// A '?' reading the watch skipped, or took as its stable text
 		// read partly, says nothing about the display: it neither
@@ -331,8 +345,8 @@ func (e *Evaluator) settleText(ev *Event, s string) {
 // settles like any text and leaves the window alone. The seven-segment
 // decoder's '?' readings are digits it couldn't read, not text, so they
 // settle nothing.
-func (e *Evaluator) settleNumber(ev *Event, s string) {
-	if e.unread(s) || e.lettered(s) {
+func (e *Evaluator) settleNumber(ev *Event, s string, off bool) {
+	if e.unread(s) || e.lettered(s) || off {
 		e.textRun = 0
 		return
 	}
@@ -368,12 +382,186 @@ func (e *Evaluator) settleNumber(ev *Event, s string) {
 	}
 	ev.Value, ev.HasValue = mid.v, true
 	ev.Settled, ev.HasSettled = mid.text, true
+	e.ref = mid.v
+	t, ok := e.numText(mid.text)
+	switch {
+	case !ok:
+	case e.hasShape:
+		// The form follows Value: only numbers the guard let through are
+		// in the window, so its middle one is in the settled form or in
+		// the one next to it (near) that a display crossing 10 or 100
+		// shows.
+		e.shape = shapeOf(t)
+	default:
+		// The form settles with the number, once the reading just taken
+		// agrees with it: a window that still holds the numbers from
+		// before a dark spell says nothing of the form shown now.
+		if now, okNow := e.numText(s); okNow && shapeOf(t) == shapeOf(now) {
+			e.shape, e.hasShape = shapeOf(t), true
+		}
+	}
+}
+
+// numShape is the form a number is shown in: how many digits stand before
+// its decimal point and how many after it. A display shows one quantity in
+// one form; a seven-segment decoder that loses the point (22.0 read 220) or
+// the last digit (23.5 read 23, 105616 read 1056) reads another.
+type numShape struct{ whole, frac int }
+
+// shapeOf is the form of t, a number as the pattern found it.
+func shapeOf(t string) numShape {
+	whole, frac, _ := strings.Cut(strings.TrimLeft(t, "+-"), ".")
+	return numShape{len(whole), len(frac)}
+}
+
+// offShape reports whether s, read by a seven-segment numeric or value
+// watch whose Value has settled, is a number in another form than the one
+// it settled on (numShape), and so is held back: it is skipped as an
+// unsure reading is, counting toward Confirm in neither direction and
+// never entering the median window behind Value. A camera's compressed
+// sub-stream can make the seven-segment decoder lose a decimal point or a
+// last digit now and then, and two such frames among five were enough to
+// move the median: a 22.0 display was published as 220 and as 22.6. The
+// text engines don't read digits one by one and are left as they were.
+//
+// A number that has just crossed a power of ten (9.9 and 10.1, 99 and 100,
+// -9.5 and -10.5, and on a display that ranges itself 9.99 and 10.1 or 99.8
+// and 101) is not held: its form is next to the settled one (near)
+// and its value close to Value, which a lost point, a lost digit or an
+// extra one never is. A display hovering at 10 is read as it is.
+//
+// A display does change its form further now and then (a power meter goes
+// from 85.3 W to 2150 W, a multimeter from 999 mV to 1.00 V), so a new form is
+// believed once it has been read 2*Confirm-1 times in a row (a reading
+// with no number in it between them breaks the run; a skipped one
+// doesn't): then it is the settled form, and those readings fill the
+// window, so Value moves to the new number at once, and a numeric watch
+// counts them toward Confirm, so the alert comes on the last of them. The
+// form is forgotten after as many readings in a row with nothing in them
+// (dark, a lone '?', text that is no number): what a display shows after
+// that may have changed, and the next number settles as the first one
+// did. A '?' reading with digits in it ("22?0") is the display read
+// partly: it keeps the form, and breaks a run only when it can't be a
+// number in the run's form (mayBe), as 22?0 can't be a 220. With Confirm 1
+// there is no window to protect and nothing is held.
+// A counter's own rules (counter.go) still apply to the numbers that get
+// through. Call it once per reading, before the rest.
+func (e *Evaluator) offShape(s string) bool {
+	if !e.SevenSeg || (e.cfg.Type != "numeric" && e.cfg.Type != "value") {
+		return false
+	}
+	need := 2*e.cfg.Confirm - 1
+	t, ok := e.numText(s)
+	if e.unread(s) && strings.ContainsAny(s, "0123456789") {
+		if len(e.run) > 0 && !e.mayBe(s, e.runShape) {
+			// 22?0 during a run of 220 is the display read with its point
+			// unsure, and that is no 220: the run is broken.
+			e.run = e.run[:0]
+		}
+		return false
+	}
+	if e.unread(s) || e.lettered(s) || !ok {
+		e.blank++
+		if !e.unread(s) && !e.lettered(s) {
+			e.run = e.run[:0] // text that is no number breaks the run
+		}
+		return false
+	}
+	if e.blank >= need {
+		e.hasShape, e.run = false, e.run[:0]
+	}
+	e.blank = 0
+	if !e.hasShape {
+		return false
+	}
+	sh := shapeOf(t)
+	v, _ := e.extract(s)
+	if sh == e.shape || e.near(sh, v) {
+		e.run = e.run[:0]
+		return false
+	}
+	if len(e.run) > 0 && e.runShape != sh {
+		e.run = e.run[:0]
+	}
+	e.runShape = sh
+	e.run = append(e.run, numRead{v, s})
+	if len(e.run) < need {
+		return true
+	}
+	// The new form has held: the display shows it now. This reading joins
+	// the window (settleNumber) after the others of the run, and a numeric
+	// watch counts those toward Confirm as if they had not been held, so
+	// observeText takes this one as the run's last.
+	e.shape = sh
+	held := e.run[:len(e.run)-1]
+	e.nums = append(e.nums[:0], held...)
+	if e.cfg.Type == "numeric" && e.counter == nil {
+		for _, r := range held {
+			met := (e.cfg.Op == "gt" && r.v > e.cfg.Threshold) ||
+				(e.cfg.Op == "lt" && r.v < e.cfg.Threshold)
+			if key := condKey(met); e.candCount > 0 && key == e.candidate {
+				e.candCount++
+			} else {
+				e.candidate, e.candCount = key, 1
+			}
+		}
+	}
+	e.run = e.run[:0]
+	return false
+}
+
+// mayBe reports whether s, a reading with a '?' in it, may be a number in
+// form sh: each '?' a digit, or one '?' between two digits a point.
+func (e *Evaluator) mayBe(s string, sh numShape) bool {
+	try := func(c string) bool {
+		t, ok := e.numText(strings.ReplaceAll(c, "?", "0"))
+		return ok && shapeOf(t) == sh
+	}
+	if try(s) {
+		return true
+	}
+	digit := func(b byte) bool { return b >= '0' && b <= '9' }
+	for i := 1; i < len(s)-1 && !strings.Contains(s, "."); i++ {
+		if s[i] == '?' && digit(s[i-1]) && digit(s[i+1]) && try(s[:i]+"."+s[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// near reports whether a number v in form sh is one that has just crossed
+// a power of ten from the settled form: one digit more or fewer before the
+// point, the same sign, and within a factor of two of Value (ref) or of the
+// last number the window took. The decimals are the same (9.9 and 10.1), or,
+// on a display that shows a fixed count of digits and moves its point (a
+// multimeter or a power meter that ranges itself: 9.99 and 10.1, 99.8 and
+// 101), one fewer as the whole part grows, so the count of digits is the
+// same. A lost or an extra digit or point puts a number ten times off or
+// more (22.0 read 220 keeps the count of digits too), and a lost leading 1
+// (19.5 read 9.5) more than two.
+func (e *Evaluator) near(sh numShape, v float64) bool {
+	dw := sh.whole - e.shape.whole
+	if dw != 1 && dw != -1 {
+		return false
+	}
+	if sh.frac != e.shape.frac && sh.frac != e.shape.frac-dw {
+		return false
+	}
+	within := func(ref float64) bool {
+		if v == 0 || ref == 0 || (v < 0) != (ref < 0) {
+			return false
+		}
+		r := v / ref
+		return r > 0.5 && r < 2
+	}
+	return within(e.ref) || (len(e.nums) > 0 && within(e.nums[len(e.nums)-1].v))
 }
 
 // observeText is ObserveText's confirm, edge and cooldown logic. quiet
 // reports a seven-segment '?' reading the watch skipped or took as its
-// stable text read partly, which ObserveText then doesn't settle.
-func (e *Evaluator) observeText(s string, unsure bool) (ev Event, quiet bool) {
+// stable text read partly, which ObserveText then doesn't settle. off is
+// offShape's verdict on s: a number held back for its form is skipped.
+func (e *Evaluator) observeText(s string, unsure, off bool) (ev Event, quiet bool) {
 	key, met := s, false
 	partial := e.SevenSeg && strings.Contains(s, "?")
 	switch e.cfg.Type {
@@ -392,13 +580,13 @@ func (e *Evaluator) observeText(s string, unsure bool) (ev Event, quiet bool) {
 		// A value watch has no condition: it never fires, and a reading
 		// only feeds the number (settleNumber). One that says nothing is
 		// skipped as numeric skips it, so a long dark spell still forgets.
-		if e.unread(s) {
+		if e.unread(s) || off {
 			return e.skipped(s), partial
 		}
 		e.lastRead = e.Now()
 		return Event{Reading: s}, false
 	case "numeric":
-		if e.unread(s) || e.lettered(s) {
+		if e.unread(s) || e.lettered(s) || off {
 			return e.skipped(s), partial
 		}
 		v, ok := e.extract(s)
@@ -560,6 +748,7 @@ func (e *Evaluator) Idle() (forgot bool) {
 		e.stable, e.hasStable, e.numCond = "", false, false
 		e.candidate, e.candCount = "", 0
 		e.nums, e.lastText, e.textRun = nil, "", 0
+		e.hasShape, e.run, e.blank = false, nil, 0
 		e.lastRead = time.Time{}
 		return true
 	}
@@ -727,16 +916,31 @@ func CheckRead(cfg config.Trigger, engine, reading string, unsure bool) (Conditi
 // extract finds the number in s: the pattern's first capture group when
 // it matched something, else the whole match.
 func (e *Evaluator) extract(s string) (float64, bool) {
+	t, ok := e.numText(s)
+	if !ok {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(t, 64)
+	return f, err == nil
+}
+
+// numText is the text of the number in s that extract reads: the pattern's
+// first capture group when it matched something, else the whole match. ok
+// is false when there is none, or it is no number.
+func (e *Evaluator) numText(s string) (string, bool) {
 	loc := e.re.FindStringSubmatchIndex(s)
 	if loc == nil {
-		return 0, false
+		return "", false
 	}
 	start, end := loc[0], loc[1]
 	if len(loc) >= 4 && loc[2] >= 0 && loc[3] > loc[2] {
 		start, end = loc[2], loc[3]
 	}
-	f, err := strconv.ParseFloat(s[start:end], 64)
-	return f, err == nil
+	t := s[start:end]
+	if _, err := strconv.ParseFloat(t, 64); err != nil {
+		return "", false
+	}
+	return t, true
 }
 
 // unread reports whether s is a reading that says nothing about the

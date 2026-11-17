@@ -146,13 +146,27 @@ func TestRealLeaveAndReturnFiresAgain(t *testing.T) {
 		}
 	})
 	t.Run("digits", func(t *testing.T) {
+		// A digit fewer below the threshold than above: 984 has just
+		// crossed a power of ten from 1284 and is taken as read, not held
+		// for its form (offShape's near, see shape_test.go).
 		e := sevenseg(t, config.Trigger{Type: "numeric", Op: "gt", Threshold: 1000, Confirm: 2})
 		got := feed(e, "1284", "1284", "984", "984", "984", "984", "1284", "1284")
 		if !got[1] || !got[7] || fires(got) != 2 {
 			t.Errorf("fired %v, want the counter to alert again after four readings below", got)
 		}
-		// One reading short of leaving, the condition is kept.
 		got = feed(e, "984", "984", "984", "1284", "1284")
+		if fires(got) != 0 {
+			t.Errorf("fired %v, want nothing: three readings below are not twice Confirm", got)
+		}
+	})
+	t.Run("same width", func(t *testing.T) {
+		e := sevenseg(t, config.Trigger{Type: "numeric", Op: "gt", Threshold: 1500, Confirm: 2})
+		got := feed(e, "1984", "1984", "1284", "1284", "1284", "1284", "1984", "1984")
+		if !got[1] || !got[7] || fires(got) != 2 {
+			t.Errorf("fired %v, want the counter to alert again after four readings below", got)
+		}
+		// One reading short of leaving, the condition is kept.
+		got = feed(e, "1284", "1284", "1284", "1984", "1984")
 		if fires(got) != 0 {
 			t.Errorf("fired %v, want nothing: three readings below are not twice Confirm", got)
 		}
