@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/trigger"
 )
 
@@ -67,14 +68,23 @@ type meter struct {
 	savedLast    float64
 	hasSavedLast bool
 	savedAt      time.Time
+	// savedHeld is the rise held as too fast as the store has it
+	// (hasSavedHeld), and tooFastSince when that hold began, kept with it
+	// so a restart, a Save or "Move the box with it" doesn't start the
+	// hold's since again (the poll goroutine's own).
+	savedHeld    trigger.HeldRise
+	hasSavedHeld bool
+	tooFastSince time.Time
 }
 
 // counterRefresh is how stale the saved time of a counter's last value
 // may get while the meter stands still and the same value is published
 // again. A rise read after a restart is timed from it (RestoreCounterAt),
 // so a meter idle for hours must not get hours of allowance for a misread
-// right after a restart. The readings table takes a row per poll anyway,
-// so one more small write a minute costs nothing.
+// right after a restart. A rise held as too fast is saved as often
+// (savedHeld), so a restart finds the hold where it was. The readings
+// table takes a row per poll anyway, so one more small write a minute
+// costs nothing.
 const counterRefresh = time.Minute
 
 // ErrNotLower is AcceptLower's answer to a value that isn't below the
@@ -131,6 +141,15 @@ func (r *Runner) restoreCounter() {
 	}
 	r.eval.RestoreCounterAt(c.Last, c.Updated)
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = c.Last, true, c.Updated
+	if c.HasHeld {
+		// A rise held as too fast before the restart: a run that starts
+		// with about that value is held again, and keeps its since.
+		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace}
+		r.eval.RestoreCounterHeld(h)
+		if _, ok := r.eval.CounterHeld(); ok {
+			r.meter.savedHeld, r.meter.hasSavedHeld, r.meter.tooFastSince = h, true, c.Held.Since
+		}
+	}
 	r.meter.status.Last, r.meter.status.HasLast = c.Last, true
 	r.meter.status.Restored = true
 	if c.HasAccept {
@@ -273,6 +292,7 @@ func (r *Runner) takeAccept() {
 	r.meter.status.Restored = r.meter.status.Restored && !took
 	r.meter.status.Held, r.meter.status.HeldSince = nil, time.Time{}
 	r.meter.mu.Unlock()
+	r.meter.tooFastSince = time.Time{}
 }
 
 // dropAccept forgets v, accepted on the page while a value was held,
@@ -310,6 +330,7 @@ func (r *Runner) clearStored(v, last float64) {
 		return
 	}
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
+	r.meter.hasSavedHeld = false
 }
 
 // clearUnclear tries again to clear an accept the store still holds
@@ -333,16 +354,22 @@ func (r *Runner) clearUnclear(last float64) bool {
 	}
 	r.meter.mu.Unlock()
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
+	r.meter.hasSavedHeld = false
 	return true
 }
 
 // noteValue records what one reading did to the watch's number: the value
 // it published, or the hold it was stopped by (logged once per run of
 // holds of one kind), and a counter's last value, saved when it moved and
-// at least every counterRefresh while the same value is published again.
-// A rise accepted on the page while this reading was read, that the
-// counter published or got past by itself, is done with at once. It runs
-// on the poll goroutine.
+// at least every counterRefresh while the same value is published again,
+// and a rise held as too fast to be the meter, saved when it begins or
+// moves and at least every counterRefresh while it lasts: a restart, a
+// Save or "Move the box with it" in the middle of the hold then finds it
+// (RestoreCounterHeld) and doesn't count the hold as time the meter could
+// have climbed in, and the hold keeps the since it began with. A rise
+// accepted on the page while this reading was read, that the counter
+// published or got past by itself, is done with at once. It runs on the
+// poll goroutine.
 func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	last, hasLast := r.eval.CounterLast()
 	now := r.eval.Now()
@@ -353,10 +380,20 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 		st.Value, st.HasValue, st.At = ev.Value, true, at
 		st.Held, st.HeldSince = nil, time.Time{}
 		st.Restored = false
+		r.meter.tooFastSince = time.Time{}
 	}
 	if ev.Held != nil {
 		if newHold {
 			st.HeldSince = at
+			if ev.Held.TooFast {
+				// The same hold carried on after an odd frame or a
+				// restart keeps the since it began with.
+				if ev.Held.Resumed && !r.meter.tooFastSince.IsZero() {
+					st.HeldSince = r.meter.tooFastSince
+				} else {
+					r.meter.tooFastSince = at
+				}
+			}
 		}
 		h := *ev.Held
 		st.Held = &h
@@ -377,13 +414,36 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	if r.store == nil || !hasLast || !r.clearUnclear(last) {
 		return
 	}
+	held, hasHeld := r.eval.CounterHeld()
 	moved := !r.meter.hasSavedLast || last != r.meter.savedLast
 	idle := ev.HasValue && now.Sub(r.meter.savedAt) >= counterRefresh
-	if moved || idle {
+	// A saved hold that has ended (a value was published) is cleared
+	// with the last value.
+	ended := r.meter.hasSavedHeld && !hasHeld
+	if moved || idle || ended {
 		if err := r.store.SaveCounterLastAt(r.watch.Name, last, now); err != nil {
 			r.logf("watch %s: save counter: %v", r.watch.Name, err)
 		} else {
 			r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, now
+			r.meter.hasSavedHeld = false
+		}
+	}
+	if !hasHeld {
+		return
+	}
+	sh := r.meter.savedHeld
+	if !r.meter.hasSavedHeld || math.Abs(held.Value-sh.Value) > r.watch.MaxRise ||
+		held.OneReading != sh.OneReading || held.At.Sub(sh.At) >= counterRefresh {
+		since := r.meter.tooFastSince
+		if since.IsZero() {
+			since = at
+		}
+		err := r.store.SaveCounterHeld(r.watch.Name, history.CounterHeld{
+			Value: held.Value, At: held.At, Since: since, OneReading: held.OneReading, Over: held.Over, Pace: held.Pace})
+		if err != nil {
+			r.logf("watch %s: save counter: %v", r.watch.Name, err)
+		} else {
+			r.meter.savedHeld, r.meter.hasSavedHeld = held, true
 		}
 	}
 }

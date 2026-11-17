@@ -307,6 +307,145 @@ func TestProblemMoved(t *testing.T) {
 	}
 }
 
+// On a shaky camera the check refines a move's offset many times while
+// the camera stays moved. The Problem keeps the offset the move was first
+// reported with, so Home Assistant gets one retained reason for the move,
+// not one per refinement; a new move (another Since) gets its own.
+func TestProblemMovedKeepsTheFirstOffset(t *testing.T) {
+	w := staleWatch(0)
+	g := newReportRig(t, w)
+	moved := time.Date(2026, 11, 11, 13, 30, 0, 0, time.Local)
+	with := func(dx, dy float64, since time.Time) {
+		sv := drift.Saved{Key: drift.Key(w), Ref: drift.Reference{W: 2, H: 2, Gray: make([]uint8, 4), FrameW: 20, FrameH: 10},
+			State: drift.Moved, DX: dx, DY: dy, Since: since}
+		g.r.Drift = drift.NewBoard().Tracker(w, driftStore{sv}, func(string, ...any) {})
+	}
+	g.r.rep.started = g.clock.Now()
+	with(14, 0, moved)
+	if rp := g.r.buildReport(g.clock.Now()); rp.Reason != "camera moved 14 px right" || !rp.Since.Equal(moved) {
+		t.Fatalf("first report: %+v", rp)
+	}
+	// The same move, refined: a pixel either way on a camera that shakes.
+	for _, d := range [][2]float64{{15, 0}, {13, 1}, {14, -1}, {16, 2}} {
+		with(d[0], d[1], moved)
+		if rp := g.r.buildReport(g.clock.Now()); rp.Reason != "camera moved 14 px right" {
+			t.Errorf("refined to %v: reason %q, want the first report's", d, rp.Reason)
+		}
+	}
+	if st := g.r.Drift.Status(); st.DX != 16 || st.DY != 2 {
+		t.Errorf("the watch page's offset isn't the refined one: %+v", st)
+	}
+	later := moved.Add(time.Hour)
+	with(0, 9, later)
+	if rp := g.r.buildReport(g.clock.Now()); rp.Reason != "camera moved 9 px down" || !rp.Since.Equal(later) {
+		t.Errorf("a new move: %+v", rp)
+	}
+}
+
+// One dark lens on a gated watch: the gate shuts, nothing is read and the
+// picture around the box is lost, all at once. The Problem tells that as
+// one cause with one span, "gate closed N min", since the gate shut: not
+// "no reading for 2 min", then "gate closed 5 min; no reading for 5 min",
+// then "gate closed 5 min; box not in view; no reading for 10 min".
+func TestGateClosedWithAStaleSpellIsOneProblem(t *testing.T) {
+	w := staleWatch(2 * time.Minute)
+	g := newReportRig(t, w)
+	g.poll("1.8.0", "4815")
+	shut := g.clock.Now().Add(10 * time.Second)
+	// Stale at 120 s, 110 s after the gate shut; the gate is long closed
+	// from 300 s after it shut.
+	want := map[int]string{12: "gate closed 1 min", 13: "gate closed 2 min", 30: "gate closed 4 min", 31: "gate closed 5 min", 60: "gate closed 5 min", 61: "gate closed 10 min"}
+	reasons := map[string]bool{}
+	for i := 1; i <= 61; i++ {
+		rp := g.poll("", "")
+		if rp.Problem {
+			reasons[rp.Reason] = true
+		}
+		if r, ok := want[i]; ok && (!rp.Problem || rp.Reason != r || !rp.Since.Equal(shut) || !rp.Stale) {
+			t.Errorf("%d s shut: %+v, want stale with %q since %v", i*10, rp, r, shut)
+		}
+	}
+	if len(reasons) != 6 { // 1, 2, 3, 4, 5 and 10 min
+		t.Errorf("%d reasons in 10 min: %v", len(reasons), reasons)
+	}
+	// The picture around the box was lost when the gate shut: the same
+	// story, so no "box not in view" beside it.
+	sv := drift.Saved{Key: drift.Key(w), Ref: drift.Reference{W: 2, H: 2, Gray: make([]uint8, 4), FrameW: 20, FrameH: 10},
+		State: drift.Lost, Since: shut.Add(5 * time.Second)}
+	g.r.Drift = drift.NewBoard().Tracker(w, driftStore{sv}, func(string, ...any) {})
+	if rp := g.r.buildReport(g.clock.Now()); rp.Reason != "gate closed 10 min" || !rp.Since.Equal(shut) {
+		t.Errorf("lost with the gate: %+v", rp)
+	}
+	// Lost long after the gate shut is news of its own.
+	sv.Since = shut.Add(8 * time.Minute)
+	g.r.Drift = drift.NewBoard().Tracker(w, driftStore{sv}, func(string, ...any) {})
+	if rp := g.r.buildReport(g.clock.Now()); rp.Reason != "gate closed 10 min; box not in view" {
+		t.Errorf("lost later: %+v", rp)
+	}
+	g.r.Drift = nil
+	if rp := g.poll("1.8.0", "4816"); rp.Problem || rp.Stale {
+		t.Errorf("gate open and read: %+v", rp)
+	}
+}
+
+// A stale spell that was mostly '?' with the gate open (a minute of the
+// two stale_after allows), or was already told before the gate shut, is
+// a cause of its own, and both are told.
+func TestStaleBeforeTheGateShutIsItsOwnCause(t *testing.T) {
+	for _, odd := range []int{6, 13} { // 60 s and 130 s of '?' with the gate open
+		g := newReportRig(t, staleWatch(2*time.Minute))
+		g.poll("1.8.0", "4815")
+		clean := g.clock.Now()
+		for i := 0; i < odd; i++ {
+			g.poll("1.8.0", "?")
+		}
+		var rp Report
+		for i := 0; i < 31; i++ {
+			rp = g.poll("", "")
+		}
+		if rp.Reason != "gate closed 5 min; no reading for 5 min" || !rp.Since.Equal(clean) {
+			t.Errorf("%d '?', then the gate: %+v", odd, rp)
+		}
+	}
+}
+
+// A dark lens seldom shuts the gate at the very poll after the last clean
+// reading: a frame or two of '?' while the light fades, or a shaky
+// camera's odd misread, come first. When the gate shut in the first half
+// of the spell, it is the gate's story: one cause, "gate closed N min",
+// from the first stale poll on. Live, a 20 s run of '?' before the gate
+// shut split it into "no reading for 5 min", then "gate closed 5 min; no
+// reading for 5 min".
+func TestDarkLensAfterAFewOddReadingsIsOneProblem(t *testing.T) {
+	for _, odd := range []int{1, 2, 5} { // 10 s to 50 s of '?' first, stale_after 2 min
+		g := newReportRig(t, staleWatch(2*time.Minute))
+		g.poll("1.8.0", "4815")
+		for i := 0; i < odd; i++ {
+			g.poll("1.8.0", "?")
+		}
+		shut := g.clock.Now().Add(10 * time.Second)
+		reasons := map[string]bool{}
+		var rp Report
+		for i := 0; i < 40; i++ {
+			rp = g.poll("", "")
+			if !rp.Stale {
+				continue
+			}
+			reasons[rp.Reason] = true
+			if !strings.HasPrefix(rp.Reason, "gate closed ") || strings.Contains(rp.Reason, ";") || !rp.Since.Equal(shut) {
+				t.Errorf("%d '?' then the gate shut, %d s ago: %+v, want only the gate's cause since %v", odd, (i+1)*10, rp, shut)
+				break
+			}
+		}
+		if rp.Reason != "gate closed 5 min" {
+			t.Errorf("%d '?' then the gate shut 400 s ago: %q", odd, rp.Reason)
+		}
+		if len(reasons) == 0 {
+			t.Errorf("%d '?': never stale", odd)
+		}
+	}
+}
+
 func TestForText(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		45 * time.Second: "45 s", 2 * time.Minute: "2 min", 12*time.Minute + 59*time.Second: "12 min",
@@ -355,15 +494,19 @@ func ungated(w config.Watch) config.Watch {
 // 3 the median of five keeps the old 9 W for two clean polls after a
 // short spell, and has no value at all for four after a long one (the
 // window is forgotten). Home Assistant must never get 9 W back as
-// current while the display shows 2000 W.
+// current while the display shows 2000 W. Meanwhile the Problem stays on
+// with one plain reason, as the Value stays unavailable, and goes off
+// with the poll that brings the Value back: before, it went off at the
+// first clean poll, so HA showed no problem and no Value at once.
 func TestBackFromStaleWaitsForAFreshValue(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		dark int // polls of 10 s
-		back int // the clean poll that brings it back
+		name   string
+		dark   int // polls of 10 s
+		back   int // the clean poll that brings it back
+		reason string
 	}{
-		{"5 min dark", 30, 3},
-		{"20 min dark", 120, 5},
+		{"5 min dark", 30, 3, "reading again after no reading for 5 min"},
+		{"20 min dark", 120, 5, "reading again after no reading for 20 min"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := ungated(staleWatch(2 * time.Minute))
@@ -375,24 +518,30 @@ func TestBackFromStaleWaitsForAFreshValue(t *testing.T) {
 			if v := g.r.Value(); !v.HasValue || v.Value != 9 {
 				t.Fatalf("value = %+v", v)
 			}
+			spell := g.clock.Now() // the last clean reading
 			var rp Report
 			for i := 0; i < c.dark; i++ {
 				rp = g.poll("x", "")
 			}
-			if !rp.Stale {
+			if !rp.Stale || !rp.Since.Equal(spell) {
 				t.Fatalf("after the dark spell: %+v", rp)
 			}
 			for i := 1; i <= c.back+2; i++ {
 				rp = g.poll("x", "2000")
-				if rp.Stale || rp.Waiting || rp.Problem {
+				if rp.Stale || rp.Waiting {
 					t.Fatalf("clean poll %d: %+v", i, rp)
 				}
-				if i < c.back && !rp.Settling {
-					t.Fatalf("clean poll %d: available with %v in force: %+v", i, g.r.Value().Value, rp)
+				if i < c.back {
+					if !rp.Settling {
+						t.Fatalf("clean poll %d: available with %v in force: %+v", i, g.r.Value().Value, rp)
+					}
+					if !rp.Problem || rp.Reason != c.reason || !rp.Since.Equal(spell) {
+						t.Fatalf("clean poll %d: Value unavailable, Problem %+v; want on with %q since %v", i, rp, c.reason, spell)
+					}
 				}
 				if i >= c.back {
-					if rp.Settling {
-						t.Fatalf("clean poll %d: still settling: %+v", i, rp)
+					if rp.Settling || rp.Problem {
+						t.Fatalf("clean poll %d: still settling or a problem: %+v", i, rp)
 					}
 					if v := g.r.Value(); v.Value != 2000 {
 						t.Fatalf("clean poll %d: back with %v in force", i, v.Value)
@@ -404,20 +553,37 @@ func TestBackFromStaleWaitsForAFreshValue(t *testing.T) {
 }
 
 // A counter comes back with the first clean reading: its last total is
-// still right, and it never goes down.
+// still right, and it never goes down. That holds for a counter made by
+// its device class alone (energy, water, gas, volume), as the energy
+// recipe and a watch set up on the page have it, as much as for one with
+// counter: true. Before, the device-class one waited for the median.
 func TestCounterBackFromStaleAtOnce(t *testing.T) {
-	w := ungated(staleWatch(2 * time.Minute))
-	w.Trigger.Confirm = 3
-	w.Counter, w.Unit, w.DeviceClass = true, "kWh", "energy"
-	g := newReportRig(t, w)
-	for i := 0; i < 10; i++ {
-		g.poll("x", "4815")
-	}
-	for i := 0; i < 30; i++ {
-		g.poll("x", "")
-	}
-	if rp := g.poll("x", "4816"); rp.Stale || rp.Settling || rp.Waiting {
-		t.Fatalf("first clean reading: %+v", rp)
+	for _, c := range []struct {
+		name    string
+		counter bool
+		class   string
+	}{
+		{"device class only", false, "energy"},
+		{"counter: true", true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := ungated(staleWatch(2 * time.Minute))
+			w.Trigger.Confirm = 3
+			w.Counter, w.Unit, w.DeviceClass = c.counter, "kWh", c.class
+			if !w.IsCounter() {
+				t.Fatal("not a counter")
+			}
+			g := newReportRig(t, w)
+			for i := 0; i < 10; i++ {
+				g.poll("x", "4815")
+			}
+			for i := 0; i < 30; i++ {
+				g.poll("x", "")
+			}
+			if rp := g.poll("x", "4816"); rp.Stale || rp.Settling || rp.Waiting || rp.Problem {
+				t.Fatalf("first clean reading: %+v", rp)
+			}
+		})
 	}
 }
 
@@ -565,5 +731,128 @@ func TestOffSinceIsWhenHomeAssistantHearsIt(t *testing.T) {
 	g.poll("x", "2000")
 	if rp, _ := g.r.LastReport(); !rp.Since.Equal(first.Since) || !first.Since.Equal(g.clock.Now().Add(-10*time.Second)) {
 		t.Fatalf("since moved: first %+v, now %+v", first, rp)
+	}
+}
+
+// pollAfter is poll with the clock moved d (not 10 s) before the poll.
+func (g *reportRig) pollAfter(d time.Duration, code, value string) Report {
+	g.t.Helper()
+	g.clock.Add(d)
+	g.src.down = code == "" && value == "down"
+	g.src.img = g.p.frame(code, value)
+	_, _ = g.r.Tick(context.Background())
+	rp, ok := g.r.LastReport()
+	if !ok {
+		g.t.Fatal("no Report after a poll")
+	}
+	return rp
+}
+
+// With max_interval, a meter that stands still is polled every
+// max_interval, so one unreadable frame at a slowed poll comes that long
+// after the last clean reading. The least stale_after config takes then
+// (max_interval plus interval, here 1m10s) keeps the Value through one
+// such frame, and two in a row still make it unavailable. Before, config
+// took stale_after equal to max_interval, and that one frame flipped the
+// Value off and on again.
+func TestOneOddAtASlowedPollKeepsTheValue(t *testing.T) {
+	w := ungated(staleWatch(time.Minute))
+	w.Interval = config.Duration(10 * time.Second)
+	w.MaxInterval = config.Duration(time.Minute)
+	c := &config.Config{Watches: []config.Watch{w}}
+	if err := c.Validate(); err == nil {
+		t.Error("config takes stale_after equal to max_interval")
+	}
+	w.StaleAfter = config.Duration(70 * time.Second)
+	c = &config.Config{Watches: []config.Watch{w}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("config refuses stale_after max_interval plus interval: %v", err)
+	}
+	for _, odd := range []int{1, 2} {
+		g := newReportRig(t, w)
+		for _, d := range []time.Duration{10, 20, 40, 60, 60, 60} {
+			g.pollAfter(d*time.Second, "x", "4815")
+		}
+		rp := g.pollAfter(time.Minute, "x", "48?5")
+		if odd == 1 {
+			if rp.Stale || rp.Problem {
+				t.Errorf("one '?' a minute after the last clean reading: stale %v, problem %v %q", rp.Stale, rp.Problem, rp.Reason)
+			}
+			if rp = g.pollAfter(10*time.Second, "x", "4815"); rp.Stale || rp.Problem {
+				t.Errorf("the clean poll after it: stale %v, problem %v %q", rp.Stale, rp.Problem, rp.Reason)
+			}
+			continue
+		}
+		if rp = g.pollAfter(10*time.Second, "x", "48?5"); !rp.Stale {
+			t.Errorf("two '?' in a row, 70 s after the last clean reading: not stale: %+v", rp)
+		}
+	}
+}
+
+// A dark lens on a gated watch is the gate's one cause from the moment it
+// goes stale (StaleGateReason, which the web UI shows too) to its end,
+// the end included: the polls after the display lights again often read
+// '?' (a shaky camera that moved read "?04916" for 8 polls in a live run
+// with Home Assistant), and they keep the reason and since Home Assistant
+// was last told. Before, the gate's cause was kept for an interval and a
+// half, and the rest of the '?' sent "no reading for 5 min" with another
+// since. The next clean reading turns the Problem off.
+func TestGatedDarkSpellEndsAsTheGates(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		g := newReportRig(t, staleWatch(2*time.Minute))
+		for i := 0; i < 5; i++ {
+			g.poll("1.8.0", "4815")
+		}
+		dark := 40
+		if short {
+			dark = 20 // the gate isn't long closed yet
+		}
+		var last Report
+		for i := 0; i < dark; i++ {
+			rp := g.poll("", "")
+			if rp.Stale && rp.StaleGateReason() != rp.Reason {
+				t.Fatalf("%d s dark: reason %q, but the web UI would say %q", (i+1)*10, rp.Reason, rp.StaleGateReason())
+			}
+			last = rp
+		}
+		if !last.Stale || !strings.HasPrefix(last.Reason, "gate closed ") {
+			t.Fatalf("after the dark spell: %+v", last)
+		}
+		var rp Report
+		for i := 0; i < 8; i++ {
+			rp = g.poll("1.8.0", "48?5")
+			if !rp.Problem || rp.Reason != last.Reason || !rp.Since.Equal(last.Since) {
+				t.Fatalf("short=%v: '?' %d as the display lights: problem %v %q since %v, want %q since %v", short, i+1, rp.Problem, rp.Reason, rp.Since, last.Reason, last.Since)
+			}
+		}
+		if rp = g.poll("1.8.0", "4830"); rp.Problem {
+			t.Errorf("short=%v: the clean reading after it: problem %q", short, rp.Reason)
+		}
+	}
+}
+
+// A stale spell that is mostly '?' with the gate open is its own cause,
+// and so is the '?' that carries on with the gate open for stale_after
+// after a gate spell: the display itself can't be read then.
+func TestGateSpellDoesNotOutliveTheGate(t *testing.T) {
+	g := newReportRig(t, staleWatch(2*time.Minute))
+	for i := 0; i < 5; i++ {
+		g.poll("1.8.0", "4815")
+	}
+	for i := 0; i < 20; i++ {
+		g.poll("", "")
+	}
+	var rp Report
+	for i := 0; i < 11; i++ {
+		rp = g.poll("1.8.0", "48?5")
+	}
+	if !strings.HasPrefix(rp.Reason, "gate closed ") {
+		t.Errorf("'?' for 110 s with the gate open after the gate spell, under stale_after: %q", rp.Reason)
+	}
+	for i := 0; i < 2; i++ {
+		rp = g.poll("1.8.0", "48?5")
+	}
+	if !strings.Contains(rp.Reason, "no reading for ") || rp.StaleGateReason() != "" {
+		t.Errorf("'?' for 130 s with the gate open after the gate spell: %q", rp.Reason)
 	}
 }

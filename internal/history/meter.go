@@ -2,6 +2,7 @@ package history
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 )
@@ -14,7 +15,8 @@ import (
 // lower value someone accepted on the watch page (a replaced meter) waits
 // there until the runner takes it. updated is when the counter last
 // published, so a rise read after a restart can be timed from it
-// (trigger/counter.go).
+// (trigger/counter.go), and held is a rise the counter was holding as too
+// fast to be the meter, so a restart doesn't let it through.
 
 // openMeter adds the readings table's value column (a database from
 // v0.1.12 or before has none) and makes the counter_state table. It runs
@@ -31,9 +33,40 @@ func openMeter(db *sql.DB) error {
 		last       REAL    NOT NULL,
 		updated    INTEGER NOT NULL,
 		has_accept INTEGER NOT NULL DEFAULT 0,
-		accept     REAL    NOT NULL DEFAULT 0
+		accept     REAL    NOT NULL DEFAULT 0,
+		held       TEXT    NOT NULL DEFAULT ''
 	)`)
-	return err
+	if err != nil {
+		return err
+	}
+	// A table made before the held column (a build between v0.1.12 and
+	// v0.1.13) gets it here, or on the first save that needs it
+	// (heldColumn): a database that can't take it now keeps every other
+	// counter state, and only a hold isn't kept across a restart.
+	addHeldColumn(db)
+	return nil
+}
+
+func hasHeldColumn(db *sql.DB) bool {
+	_, err := db.Exec(`SELECT held FROM counter_state LIMIT 0`)
+	return err == nil
+}
+
+func addHeldColumn(db *sql.DB) bool {
+	if hasHeldColumn(db) {
+		return true
+	}
+	_, err := db.Exec(`ALTER TABLE counter_state ADD COLUMN held TEXT NOT NULL DEFAULT ''`)
+	return err == nil
+}
+
+// heldColumn reports whether counter_state has the held column, adding it
+// if it can.
+func (s *Store) heldColumn() bool {
+	if !s.meterReadable() {
+		return false
+	}
+	return addHeldColumn(s.db)
 }
 
 func hasValueColumn(db *sql.DB) bool {
@@ -136,8 +169,66 @@ type CounterState struct {
 	HasAccept bool
 	// Updated is when the counter last published (Last, or the same value
 	// again: the runner saves it at least once a minute while it does) or
-	// an accept was taken.
+	// an accept was taken. A rise held as too fast doesn't move it: the
+	// misread may follow a meter that really climbs, and the real reading,
+	// when it shows again, is timed from the last publish (Held keeps the
+	// hold itself).
 	Updated time.Time
+	// Held is a rise the counter was holding as too fast to be the meter
+	// when it was saved (HasHeld), until it published a value or took an
+	// accept.
+	Held    CounterHeld
+	HasHeld bool
+}
+
+// CounterHeld is a rise a counter holds as too fast to be the meter
+// (trigger.HeldRise): the value, when it was last held (At), what its rise
+// was timed over (OneReading, Over), the pace the meter kept per interval
+// (Pace), and when the hold began (Since).
+type CounterHeld struct {
+	Value      float64
+	At         time.Time
+	Since      time.Time
+	OneReading bool
+	Over       time.Duration
+	Pace       float64
+}
+
+// heldJSON is CounterHeld as the held column keeps it.
+type heldJSON struct {
+	Value float64 `json:"value"`
+	At    int64   `json:"at"`
+	Since int64   `json:"since"`
+	One   bool    `json:"one,omitempty"`
+	Over  int64   `json:"over_ms"`
+	Pace  float64 `json:"pace,omitempty"`
+}
+
+// SaveCounterHeld stores h as the rise watch's counter is holding as too
+// fast, beside its last value. It changes nothing for a watch with no
+// saved last value, and stores nothing where the column can't be added.
+func (s *Store) SaveCounterHeld(watch string, h CounterHeld) error {
+	if ok, err := s.tables(); !ok {
+		return err
+	}
+	if !s.heldColumn() {
+		return nil
+	}
+	b, err := json.Marshal(heldJSON{Value: h.Value, At: h.At.Unix(), Since: h.Since.Unix(), One: h.OneReading, Over: h.Over.Milliseconds(), Pace: h.Pace})
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE counter_state SET held = ? WHERE watch = ?`, string(b), watch)
+	return err
+}
+
+// heldClear is the SET clause SaveCounterLastAt and TakeCounterAccept add
+// to forget a held rise: publishing a value or taking an accept ends it.
+func (s *Store) heldClear() string {
+	if s.heldColumn() {
+		return ", held = ''"
+	}
+	return ""
 }
 
 // SaveCounterLast stores the last value watch's counter published. It
@@ -155,7 +246,7 @@ func (s *Store) SaveCounterLastAt(watch string, last float64, at time.Time) erro
 		return err
 	}
 	_, err := s.db.Exec(`INSERT INTO counter_state (watch, last, updated) VALUES (?, ?, ?)
-		ON CONFLICT(watch) DO UPDATE SET last = excluded.last, updated = excluded.updated`,
+		ON CONFLICT(watch) DO UPDATE SET last = excluded.last, updated = excluded.updated`+s.heldClear(),
 		watch, last, at.Unix())
 	return err
 }
@@ -181,7 +272,7 @@ func (s *Store) TakeCounterAccept(watch string, accept, last float64) error {
 	if ok, err := s.tables(); !ok {
 		return err
 	}
-	_, err := s.db.Exec(`UPDATE counter_state SET last = ?, has_accept = 0, updated = ? WHERE watch = ? AND has_accept = 1 AND accept = ?`,
+	_, err := s.db.Exec(`UPDATE counter_state SET last = ?, has_accept = 0, updated = ?`+s.heldClear()+` WHERE watch = ? AND has_accept = 1 AND accept = ?`,
 		last, time.Now().Unix(), watch, accept)
 	return err
 }
@@ -195,8 +286,13 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	var c CounterState
 	var hasAccept int
 	var updated int64
-	err := s.db.QueryRow(`SELECT last, has_accept, accept, updated FROM counter_state WHERE watch = ?`, watch).
-		Scan(&c.Last, &hasAccept, &c.Accept, &updated)
+	var held string
+	heldExpr := "''"
+	if hasHeldColumn(s.db) {
+		heldExpr = "held"
+	}
+	err := s.db.QueryRow(`SELECT last, has_accept, accept, updated, `+heldExpr+` FROM counter_state WHERE watch = ?`, watch).
+		Scan(&c.Last, &hasAccept, &c.Accept, &updated, &held)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CounterState{}, false, nil
 	}
@@ -206,6 +302,11 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	c.HasLast = true
 	c.HasAccept = hasAccept == 1
 	c.Updated = time.Unix(updated, 0)
+	var h heldJSON
+	if held != "" && json.Unmarshal([]byte(held), &h) == nil {
+		c.Held = CounterHeld{Value: h.Value, At: time.Unix(h.At, 0), Since: time.Unix(h.Since, 0), OneReading: h.One, Over: time.Duration(h.Over) * time.Millisecond, Pace: h.Pace}
+		c.HasHeld = true
+	}
 	return c, true, nil
 }
 

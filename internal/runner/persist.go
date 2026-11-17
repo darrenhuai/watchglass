@@ -52,9 +52,9 @@ func restoreWindow(w config.Watch) time.Duration {
 // for (trigger type, pattern, op, threshold). Saved trigger state is only
 // restored under the same fingerprint, so editing any of those starts the
 // watch fresh, and editing anything else (notify URLs, interval, confirm,
-// cooldown, headers, the Home Assistant unit, counter and max_rise, the
-// camera's password, a field the trigger type doesn't read, another
-// spelling of the same preprocess) does not.
+// cooldown, headers, stale_after, the Home Assistant unit, counter and
+// max_rise, the camera's password, a field the trigger type doesn't read,
+// another spelling of the same preprocess) does not.
 //
 // It hashes the whole watch with the fields that don't matter cleared,
 // rather than listing the ones that do, so a field added to config.Watch
@@ -65,7 +65,7 @@ func restoreWindow(w config.Watch) time.Duration {
 // appear, so adding such a field changes no existing watch's fingerprint.
 func Fingerprint(w config.Watch) string {
 	w.Name = ""
-	w.Interval, w.MaxInterval, w.HealthAfter = 0, 0, 0
+	w.Interval, w.MaxInterval, w.HealthAfter, w.StaleAfter = 0, 0, 0, 0
 	w.Notify, w.Headers, w.TLSInsecure = nil, nil, false
 	w.Unit, w.DeviceClass, w.Counter, w.MaxRise = "", "", false, 0
 	w.CheckMoves, w.MoveAlert = nil, false

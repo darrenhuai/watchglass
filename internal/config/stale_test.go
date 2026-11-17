@@ -9,8 +9,8 @@ import (
 )
 
 // M2.2: stale_after is an optional duration on a watch. Left out it is
-// off, as every config before it; set, it must be at least the interval,
-// and a pixel_change watch, which reads nothing, can't have it.
+// off, as every config before it; set, it must be at least twice the
+// interval, and a pixel_change watch, which reads nothing, can't have it.
 func TestStaleAfterParsing(t *testing.T) {
 	load := func(t *testing.T, typ, extra string) (*Config, error) {
 		t.Helper()
@@ -45,19 +45,29 @@ func TestStaleAfterParsing(t *testing.T) {
 	}
 	for _, c := range []struct{ typ, extra, want string }{
 		{"pixel_change", "    stale_after: 10m\n", "stale_after only applies to watches that read text or digits, not pixel_change"},
-		{"value", "    stale_after: 10s\n", "stale_after (10s) must be at least interval (30s)"},
+		{"value", "    stale_after: 10s\n", "stale_after (10s) must be at least twice interval (30s)"},
+		// At one interval, a single '?' between clean readings would make
+		// the value unavailable and bring it back, all day long.
+		{"value", "    stale_after: 30s\n", "stale_after (30s) must be at least twice interval (30s)"},
+		{"value", "    stale_after: 59s\n", "stale_after (59s) must be at least twice interval (30s)"},
 		{"value", "    stale_after: -1m\n", "stale_after must be a duration like 10m"},
 		{"value", "    stale_after: soon\n", "soon"},
-		// Polls slow down to max_interval while a dark display reads the
-		// same blank, and stale_after is checked at each poll.
-		{"value", "    max_interval: 10m\n    stale_after: 5m\n", "stale_after (5m) must be at least max_interval (10m)"},
+		// Polls slow down to max_interval while the reading doesn't
+		// change, and stale_after is checked at each poll: one '?' at a
+		// slowed poll must not make the value unavailable either.
+		{"value", "    max_interval: 10m\n    stale_after: 5m\n", "stale_after (5m) must be at least max_interval plus interval (10m30s)"},
+		{"value", "    max_interval: 10m\n    stale_after: 10m\n", "stale_after (10m) must be at least max_interval plus interval (10m30s)"},
+		{"value", "    max_interval: 10m\n    stale_after: 10m29s\n", "must be at least max_interval plus interval"},
 	} {
 		if _, err := load(t, c.typ, c.extra); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s with %q: err %v, want %q", c.typ, strings.TrimSpace(c.extra), err, c.want)
 		}
 	}
-	if _, err := load(t, "value", "    max_interval: 10m\n    stale_after: 10m\n"); err != nil {
-		t.Errorf("stale_after equal to max_interval: %v", err)
+	if _, err := load(t, "value", "    max_interval: 10m\n    stale_after: 10m30s\n"); err != nil {
+		t.Errorf("stale_after max_interval plus interval: %v", err)
+	}
+	if _, err := load(t, "value", "    stale_after: 1m\n"); err != nil {
+		t.Errorf("stale_after twice interval: %v", err)
 	}
 	// Every other type takes it.
 	for _, tr := range []Trigger{{Type: "ocr_match", Pattern: "E"}, {Type: "ocr_changed"}, {Type: "numeric", Op: "gt", Threshold: 1}} {

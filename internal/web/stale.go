@@ -18,8 +18,8 @@ func init() {
 	fieldAnchors["stale_after"] = "f-staleafter"
 	durationPhrase["stale_after"] = "Use for example 15m, or leave it empty to keep the last value."
 	configFieldErrors = append(configFieldErrors,
-		struct{ needle, field, msg string }{"must be at least interval", "stale_after", "Stale after can't be shorter than Interval. Leave it empty to keep the last value."},
-		struct{ needle, field, msg string }{"must be at least max_interval", "stale_after", "Stale after can't be shorter than Max interval: polling slows down to that while the display stays dark. Leave it empty to keep the last value."},
+		struct{ needle, field, msg string }{"must be at least twice interval", "stale_after", "Stale after must be at least twice Interval, so one unreadable frame doesn't make the value unavailable. Leave it empty to keep the last value."},
+		struct{ needle, field, msg string }{"must be at least max_interval", "stale_after", "Stale after must be at least Max interval plus Interval: polling slows down to Max interval while the reading doesn't change, and one unreadable frame shouldn't make the value unavailable. Leave it empty to keep the last value."},
 		struct{ needle, field, msg string }{"stale_after must be a duration", "stale_after", "Stale after can't be negative. Leave it empty to keep the last value."},
 		struct{ needle, field, msg string }{"stale_after only applies", "stale_after", "pixel_change reads no value, so it can't go stale. Leave Stale after empty."},
 	)
@@ -92,6 +92,12 @@ func newStaleView(rp runner.Report, now time.Time, ha bool) *staleView {
 	v := &staleView{
 		Label: "no reading for " + span,
 		Text:  "No reading for " + span + ".",
+	}
+	if g := rp.StaleGateReason(); g != "" {
+		// Home Assistant is told the spell as the gate's ("gate closed 3
+		// min"): the list and Live say it the same way.
+		v.Label = g
+		v.Text = "No reading for " + span + ": the gate has been closed most of that time."
 	}
 	if ha {
 		v.Text += " Home Assistant shows the value as unavailable until the display reads again; watchglass keeps the last one."
