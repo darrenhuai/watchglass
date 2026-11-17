@@ -57,36 +57,36 @@ func TestEveryResponseCarriesTheIdentityHeader(t *testing.T) {
 }
 
 // The empty state offers the built-in demo camera to anyone without one: a
-// second, secondary form that creates demo-printer through the ordinary
+// second, secondary form that creates demo-meter through the ordinary
 // create route, which lands on its detail page like any other watch.
 func TestEmptyStateOffersADemoWatch(t *testing.T) {
 	s, _ := newTestServer(t)
-	s.NewSource = source.For // the real factory: demo:printer needs nothing installed
+	s.NewSource = source.For // the real factory: demo:meter needs nothing installed
 	h := s.Handler()
 	if resp, _ := postForm(t, h, "/watch/printer/delete", url.Values{}); resp.StatusCode != 303 {
 		t.Fatalf("delete status = %d", resp.StatusCode)
 	}
 	_, body := get(t, h, "/")
 	offer := `<form class="demo-offer" method="post" action="/watch/new">
-    <input type="hidden" name="name" value="demo-printer">
-    <input type="hidden" name="source" value="demo:printer">
-    <p class="demo-offer-text">No camera? Try it on the 3D printer screen built into watchglass.</p>
+    <input type="hidden" name="name" value="demo-meter">
+    <input type="hidden" name="source" value="demo:meter">
+    <p class="demo-offer-text">No camera? Try it on the electricity meter built into watchglass.</p>
     <button type="submit" class="btn btn-outline">Add a demo watch</button>
   </form>`
 	if !strings.Contains(strings.ReplaceAll(body, "\r\n", "\n"), offer) {
 		t.Fatalf("empty state should offer a demo watch; body:\n%s", body)
 	}
 
-	resp, _ := postForm(t, h, "/watch/new", url.Values{"name": {"demo-printer"}, "source": {"demo:printer"}})
-	if resp.StatusCode != 303 || resp.Header.Get("Location") != "/watch/demo-printer" {
+	resp, _ := postForm(t, h, "/watch/new", url.Values{"name": {"demo-meter"}, "source": {"demo:meter"}})
+	if resp.StatusCode != 303 || resp.Header.Get("Location") != "/watch/demo-meter" {
 		t.Fatalf("demo create: status %d, Location %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
-	w, ok := s.findWatch("demo-printer")
-	if !ok || w.Source != "demo:printer" {
-		t.Fatalf("demo-printer not saved as a demo:printer watch: %+v", w)
+	w, ok := s.findWatch("demo-meter")
+	if !ok || w.Source != "demo:meter" {
+		t.Fatalf("demo-meter not saved as a demo:meter watch: %+v", w)
 	}
 	// The snapshot is the built-in camera's frame, no network involved.
-	resp, png := get(t, h, "/watch/demo-printer/snapshot")
+	resp, png := get(t, h, "/watch/demo-meter/snapshot")
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "image/png" || !strings.HasPrefix(png, "\x89PNG") {
 		t.Errorf("demo snapshot: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}

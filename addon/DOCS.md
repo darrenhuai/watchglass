@@ -44,7 +44,7 @@ The login applies to direct requests only. The sidebar keeps working as before: 
 
 Add a watch with your camera's snapshot or RTSP URL (the [camera URL cookbook](https://github.com/darrenhuai/watchglass/blob/master/docs/recipes/camera-urls.md) lists them by brand; a camera that is already in Home Assistant can be read through HA's camera proxy), drag a box over the part of the screen you care about, press **Test this region**, pick a trigger and save. The image includes tesseract and ffmpeg, so text, seven-segment displays and RTSP all work. `engine: rapidocr` doesn't: the image has no Python.
 
-No camera yet? The empty watch list has an **Add a demo watch** button that creates a watch on a built-in fake printer screen.
+No camera yet? The empty watch list has an **Add a demo watch** button that creates a watch on a built-in fake electricity meter. On its page, pick **Meter or logger**, drag a box over the digits and press **Test this region**.
 
 With one seven-segment watch the add-on used about 17 MB of memory. With a tesseract text watch added it used about 30 MB, briefly up to 50 MB while tesseract reads. On a desktop PC the seven-segment watch used about 1% of one CPU core, and a tesseract watch reading every 2 seconds about 5%; a Raspberry Pi needs several times that ([install.md](https://github.com/darrenhuai/watchglass/blob/master/docs/install.md#on-a-raspberry-pi)). The Info tab shows the live figures, with the CPU as a share of the whole machine rather than of one core.
 

@@ -105,12 +105,13 @@
     <li>Choose what should trigger an alert, then save.</li>
   </ol>
   {{template "addform" .}}
-  {{/* No camera to hand: the same Create, on the fake printer screen built
-       into the binary (source demo:printer, internal/demo). */}}
+  {{/* No camera to hand: the same Create, on the fake electricity meter
+       built into the binary (source demo:meter, internal/demo). It reads with
+       the built-in decoder, so it needs nothing installed. */}}
   <form class="demo-offer" method="post" action="{{u $.Base "/watch/new"}}">
-    <input type="hidden" name="name" value="demo-printer">
-    <input type="hidden" name="source" value="demo:printer">
-    <p class="demo-offer-text">No camera? Try it on the 3D printer screen built into watchglass.</p>
+    <input type="hidden" name="name" value="demo-meter">
+    <input type="hidden" name="source" value="demo:meter">
+    <p class="demo-offer-text">No camera? Try it on the electricity meter built into watchglass.</p>
     <button type="submit" class="btn btn-outline">Add a demo watch</button>
   </form>
 </section>
