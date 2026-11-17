@@ -59,8 +59,9 @@ func TestHeldNumberShowsAsSkipped(t *testing.T) {
 	row = row[:strings.Index(row, "</td>")]
 	if !strings.Contains(row, "led-unsure") || strings.Contains(row, "led-green") ||
 		!strings.Contains(row, `<span class="mono"><span title="`+note+`">220</span></span>`) ||
-		!strings.Contains(row, ">skipped</span>") {
-		t.Errorf("the row should show a held 220 as skipped, with the hold's words on it; row:\n%s", row)
+		!strings.Contains(row, `<span class="reading-sub" title="`+note+`">skipped</span>`) ||
+		strings.Contains(row, strings.ReplaceAll(skippedNote, "'", "&#39;")) {
+		t.Errorf("the row should show a held 220 as skipped, with the hold's words on it and on its skipped label; row:\n%s", row)
 	}
 
 	_, live := get(t, h, "/watch/printer/live")
