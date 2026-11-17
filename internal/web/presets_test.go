@@ -125,7 +125,7 @@ func TestConfirmAndPatternHelpPerType(t *testing.T) {
 	for _, want := range []string{
 		`<div class="field-row" id="row-confirm">`,
 		`<p id="confirm-help" class="field-hint">Readings in a row that must be on the same side of the threshold. Blank means 3.</p>`,
-		`placeholder="e.g. (?i)print complete"`,
+		`placeholder="e.g. FLOW\s*([0-9.]&#43;)"`,
 		`aria-describedby="pattern-help"`,
 		`<p id="pattern-help" class="field-hint">Leave it empty to use the first number read.</p>`,
 	} {
@@ -146,6 +146,21 @@ func TestConfirmAndPatternHelpPerType(t *testing.T) {
 	for typ, text := range patternHelps {
 		if !strings.Contains(jsText, typ+`: "`+text+`"`) {
 			t.Errorf("app.js PATTERN_HELP for %s differs from patternHelps: %q", typ, text)
+		}
+	}
+	for typ, text := range patternPlaceholders {
+		if !strings.Contains(jsText, typ+`: "`+text+`"`) {
+			t.Errorf("app.js PATTERN_PLACEHOLDER for %s differs from patternPlaceholders: %q", typ, text)
+		}
+	}
+	if !strings.Contains(string(js), `patternIn.placeholder = PATTERN_PLACEHOLDER[t]`) {
+		t.Error("app.js should set the Pattern box's example when the type changes")
+	}
+	// The text example on a text watch, and on a type whose Pattern row
+	// is hidden (it is still in the page, for a switch to ocr_match).
+	for typ, want := range map[string]string{"ocr_match": "e.g. (?i)print complete", "pixel_change": "e.g. (?i)print complete", "value": `e.g. FLOW\s*([0-9.]+)`} {
+		if got := patternPlaceholder(typ); got != want {
+			t.Errorf("patternPlaceholder(%q) = %q, want %q", typ, got, want)
 		}
 	}
 	if got := patternHelp("ocr_match"); got != `Plain words work; <span class="mono">(?i)</span> ignores case; <span class="mono">a|b</span> matches either.` {

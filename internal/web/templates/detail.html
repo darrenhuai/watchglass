@@ -194,9 +194,9 @@
         <div class="field-row{{if .Form.Err "engine"}} field-invalid{{end}}{{if eq .Watch.Trigger.Type "pixel_change"}} is-unused{{end}}" id="row-engine">
           <label for="f-engine">Engine</label>
           <select id="f-engine" name="engine"{{if $blocked}} class="needs-engine"{{end}}{{with .Form.Err "engine"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "engine"}}err-engine {{end}}engine-note" data-tesseract="{{if .TesseractAvailable}}1{{else}}0{{end}}" data-rapidocr="{{if .RapidOCRAvailable}}1{{else}}0{{end}}" data-tesseract-install="{{.TesseractInstall}}">
-            <option value="tesseract" {{if $onTess}}selected{{end}}>tesseract — text{{if not .TesseractAvailable}} (not installed){{end}}</option>
-            <option value="sevenseg" {{if eq .Watch.Engine "sevenseg"}}selected{{end}}>sevenseg — seven-segment digits</option>
-            <option value="rapidocr" {{if $onRapid}}selected{{end}}>rapidocr — text{{if .RapidOCRAvailable}}, harder cases{{else}} (not installed){{end}}</option>
+            <option value="tesseract" {{if $onTess}}selected{{end}}>tesseract: text{{if not .TesseractAvailable}} (not installed){{end}}</option>
+            <option value="sevenseg" {{if eq .Watch.Engine "sevenseg"}}selected{{end}}>sevenseg: seven-segment digits</option>
+            <option value="rapidocr" {{if $onRapid}}selected{{end}}>rapidocr: text{{if .RapidOCRAvailable}}, harder cases{{else}} (not installed){{end}}</option>
           </select>
           {{with .Form.Err "engine"}}<p id="err-engine" class="field-error">{{.}}</p>{{end}}
           {{/* Engine comes before Type: it says what kind of screen this is
@@ -231,7 +231,7 @@
         <div class="field-row{{if .Form.Err "ttype"}} field-invalid{{end}}">
           <label for="f-ttype">Type</label>
           <select id="f-ttype" name="ttype"{{if $blocked}} class="needs-engine"{{end}}{{with .Form.Err "ttype"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "ttype"}}err-ttype {{end}}ttype-help">
-            <option value="pixel_change" {{if eq .Watch.Trigger.Type "pixel_change"}}selected{{end}} data-label="pixel_change — {{trigLabel "pixel_change"}}">pixel_change — {{trigLabel "pixel_change"}}</option>
+            <option value="pixel_change" {{if eq .Watch.Trigger.Type "pixel_change"}}selected{{end}} data-label="pixel_change: {{trigLabel "pixel_change"}}">pixel_change: {{trigLabel "pixel_change"}}</option>
             {{/* The watch's current type is never disabled, even without an
                  engine: a disabled option is left out of the form's entry
                  list, so the save would carry no ttype at all and be
@@ -240,10 +240,10 @@
                  tesseract. Kept enabled, it saves as before; the locked
                  suffix goes on the other options only, and the engine note
                  explains the selected one. */}}
-            <option value="ocr_match" {{if eq .Watch.Trigger.Type "ocr_match"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_match")}}disabled{{end}} data-label="ocr_match — {{trigLabel "ocr_match"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_match — {{trigLabel "ocr_match"}}{{if ne .Watch.Trigger.Type "ocr_match"}}{{$needs}}{{end}}</option>
-            <option value="ocr_changed" {{if eq .Watch.Trigger.Type "ocr_changed"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_changed")}}disabled{{end}} data-label="ocr_changed — {{trigLabel "ocr_changed"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_changed — {{trigLabel "ocr_changed"}}{{if ne .Watch.Trigger.Type "ocr_changed"}}{{$needs}}{{end}}</option>
-            <option value="numeric" {{if eq .Watch.Trigger.Type "numeric"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "numeric")}}disabled{{end}} data-label="numeric — {{trigLabel "numeric"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>numeric — {{trigLabel "numeric"}}{{if ne .Watch.Trigger.Type "numeric"}}{{$needs}}{{end}}</option>
-            <option value="value" {{if eq .Watch.Trigger.Type "value"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "value")}}disabled{{end}} data-label="value — {{trigLabel "value"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>value — {{trigLabel "value"}}{{if ne .Watch.Trigger.Type "value"}}{{$needs}}{{end}}</option>
+            <option value="ocr_match" {{if eq .Watch.Trigger.Type "ocr_match"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_match")}}disabled{{end}} data-label="ocr_match: {{trigLabel "ocr_match"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_match: {{trigLabel "ocr_match"}}{{if ne .Watch.Trigger.Type "ocr_match"}}{{$needs}}{{end}}</option>
+            <option value="ocr_changed" {{if eq .Watch.Trigger.Type "ocr_changed"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_changed")}}disabled{{end}} data-label="ocr_changed: {{trigLabel "ocr_changed"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_changed: {{trigLabel "ocr_changed"}}{{if ne .Watch.Trigger.Type "ocr_changed"}}{{$needs}}{{end}}</option>
+            <option value="numeric" {{if eq .Watch.Trigger.Type "numeric"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "numeric")}}disabled{{end}} data-label="numeric: {{trigLabel "numeric"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>numeric: {{trigLabel "numeric"}}{{if ne .Watch.Trigger.Type "numeric"}}{{$needs}}{{end}}</option>
+            <option value="value" {{if eq .Watch.Trigger.Type "value"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "value")}}disabled{{end}} data-label="value: {{trigLabel "value"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>value: {{trigLabel "value"}}{{if ne .Watch.Trigger.Type "value"}}{{$needs}}{{end}}</option>
           </select>
           {{with .Form.Err "ttype"}}<p id="err-ttype" class="field-error">{{.}}</p>{{end}}
           {{/* What the selected type does; app.js (TRIGGER_HELP) fills it. */}}
@@ -251,9 +251,11 @@
         </div>
         <div class="field-row{{if .Form.Err "pattern"}} field-invalid{{end}}" id="row-pattern">
           <label for="f-pattern">Pattern</label>
-          <input id="f-pattern" name="pattern" value="{{.Watch.Trigger.Pattern}}" placeholder="e.g. (?i)print complete" spellcheck="false" autocapitalize="off"{{with .Form.Err "pattern"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "pattern"}}err-pattern {{end}}pattern-help">
+          <input id="f-pattern" name="pattern" value="{{.Watch.Trigger.Pattern}}" placeholder="{{patternHolder .Watch.Trigger.Type}}" spellcheck="false" autocapitalize="off"{{with .Form.Err "pattern"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "pattern"}}err-pattern {{end}}pattern-help">
           {{with .Form.Err "pattern"}}<p id="err-pattern" class="field-error">{{.}}</p>{{end}}
-          {{/* Per type (patternHelp in formview.go; app.js PATTERN_HELP). */}}
+          {{/* Per type, the hint and the box's example (patternHelp and
+               patternPlaceholder in formview.go; app.js PATTERN_HELP and
+               PATTERN_PLACEHOLDER). */}}
           <p id="pattern-help" class="field-hint">{{patternHelp .Watch.Trigger.Type}}</p>
         </div>
         {{/* Compare keeps name="op" and the gt/lt values: they are the

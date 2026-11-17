@@ -1854,6 +1854,13 @@
     numeric: "Leave it empty to use the first number read.",
     value: "Leave it empty to use the first number read."
   };
+  // patternPlaceholders in formview.go: the example in the empty Pattern
+  // box, a number's pattern for the types that read one.
+  var PATTERN_PLACEHOLDER = {
+    ocr_match: "e.g. (?i)print complete",
+    numeric: "e.g. FLOW\\s*([0-9.]+)",
+    value: "e.g. FLOW\\s*([0-9.]+)"
+  };
   // config.go rejects a pixel_change threshold of 0, hence "above 0".
   var THRESHOLD_HELP = {
     pixel_change: "Percent of the region that must change, above 0 and up to 100. Test this region shows how much changes between two frames, so you can see the camera's own noise first.",
@@ -1972,6 +1979,8 @@
         patternHelp.appendChild(i % 2 ? el("span", "mono", part) : document.createTextNode(part));
       });
     }
+    var patternIn = document.getElementById("f-pattern");
+    if (patternIn && PATTERN_PLACEHOLDER[t]) patternIn.placeholder = PATTERN_PLACEHOLDER[t];
     if (fsPreprocess) fsPreprocess.hidden = t === "pixel_change";
     // pixel_change reads no text, so it has no gate (the save drops it).
     if (fsGate) fsGate.hidden = t === "pixel_change";
