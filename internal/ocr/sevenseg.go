@@ -74,8 +74,10 @@ func (r reading) text() (string, []Word) {
 // it with words, is a digit the decoder saw and wasn't sure of (its Word
 // holds the digit) rather than a glyph that spells no digit at all. A
 // pattern written to catch a '?' means the second kind: the "E" of a
-// boiler's E4, a washer's End. False for any other engine's words, which
-// don't line up with the text glyph by glyph.
+// boiler's E4, a washer's End. A point the display must have and no
+// threshold showed (its Word is ".") counts as the first kind: 22?0 is a
+// number read without its point, not a code. False for any other engine's
+// words, which don't line up with the text glyph by glyph.
 func HasUnsureDigit(text string, words []Word) bool {
 	if len(words) != len(text) {
 		return false
@@ -91,8 +93,12 @@ func HasUnsureDigit(text string, words []Word) bool {
 // unsure reports whether the glyph is a digit or letter read below
 // UnsureDigit that may be another glyph (alt), which the text gives as
 // '?'. The same line for both: a 6 whose top bar is half lit may be a b,
-// and a b whose top is half lit may be a 6, so neither is read.
+// and a b whose top is half lit may be a 6, so neither is read. A doubtful
+// point (missedPoints) is unsure too.
 func (g glyph) unsure() bool {
+	if g.doubt {
+		return true
+	}
 	if g.letter() {
 		// A letter is read only above the line, whatever flipping its
 		// weakest segment would spell: a digit with a bar missed looks
@@ -124,6 +130,7 @@ func readCrop(g grayImg) reading {
 		return reading{} // uniform (or empty) crop: nothing lit
 	}
 	best := readGray(g, thr, primary, frameCut{})
+	tail := best.tail
 	// A box drawn round the housing is read as if drawn on the window:
 	// the housing's own brightness would set the thresholds otherwise. The
 	// crop as drawn is read too, and the better reading wins: the ground
@@ -136,11 +143,12 @@ func readCrop(g grayImg) reading {
 		if thr, primary, ok := thresholdLevels(gw); ok {
 			if r := readGray(gw, thr, primary, cut); len(r.glyphs) > 0 && !dashesLose(r, best) && (r.score >= best.score || len(best.glyphs) == 0) {
 				r.offset(win.Min)
-				best = r
+				best, tail = r, r.tail
 			}
 		}
 	}
-	best = withCutEdges(g, readSpans(g, withFlatLight(g, best)))
+	best = withTailPiece(withCutEdges(g, readSpans(g, withFlatLight(g, best))), g.w)
+	best = withEdgeJoined(keepTail(best, tail), g.w)
 	best.scale = max(1, g.scale)
 	return best
 }
@@ -657,6 +665,11 @@ type reading struct {
 	// picture (grayImg.scale), set by readCrop: digitHeight divides by
 	// it.
 	scale int
+	// tail is the ink of the cell another threshold level read after
+	// the reading's last digit, where it read nothing (withTailCell);
+	// readCrop keeps its '?' through the readings that replace this one
+	// (keepTail). Empty when there is none.
+	tail image.Rectangle
 }
 
 // dashesLose reports whether reading r, a row of dashes, gives way to
@@ -694,6 +707,13 @@ type glyph struct {
 	// leftBars: a '?' read from a digit's left-hand bars standing alone
 	// (cell.leftBars), as a cut digit or an L's side bars are (footOfL).
 	leftBars bool
+	// doubt: a decimal point the display must have there, which no
+	// threshold showed (missedPoints). The text has '?' for it, so no
+	// watch reads the number without its point; its Word keeps the '.'.
+	doubt bool
+	// doubted: a '?' doubtElsewhere made of a weak last digit that another
+	// threshold level saw as something else (weakWhereUnread).
+	doubted bool
 }
 
 // digit reports whether the glyph is a cell (a digit, '-' or '?') rather
@@ -764,8 +784,8 @@ func (d *decoder) readLevels(bright bool) reading {
 	if d.g.letters {
 		cur = toplessConfirmed(cur, levels)
 	}
-	cur = sureElsewhere(cur, levels, d.g.w)
-	return withMissedPoint(cur, levels)
+	cur = doubtElsewhere(sureElsewhere(cur, levels, d.g.w), levels)
+	return withTailCell(withMissedPoint(cur, levels), levels, d.g.w)
 }
 
 // toplessConfirmed turns a b, y or U into '?' unless the reading holds
@@ -843,7 +863,7 @@ func topless(ch byte) bool { return ch == 'b' || ch == 'y' || ch == 'U' }
 // passed over.
 func withMissedPoint(cur reading, levels []reading) reading {
 	for _, g := range cur.glyphs {
-		if !g.digit() {
+		if !g.digit() && !g.doubt {
 			return cur // a point or colon is already there
 		}
 	}
@@ -851,30 +871,40 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		var p glyph
 		n := 0
 		for _, g := range r.glyphs {
-			if !g.digit() {
+			if !g.digit() && !g.doubt {
 				p, n = g, n+1
 			}
 		}
 		if n != 1 || p.ch != '.' {
 			continue
 		}
-		at := -1 // index of the first glyph after the point
+		// The glyphs either side of it. A doubtful point there
+		// (missedPoints) is this one, which the level saw.
+		before, after := -1, -1
 		for i, g := range cur.glyphs {
-			if g.x >= p.x {
-				at = i
-				break
+			switch {
+			case g.doubt:
+			case g.x < p.x:
+				before = i
+			case after < 0:
+				after = i
 			}
 		}
 		// Only between two numerals: a point after a minus sign or a
 		// '?' is no number's point (-1 is not -.1).
-		if at < 1 || !cur.glyphs[at-1].numeral() || !cur.glyphs[at].numeral() {
+		if before < 0 || after < 0 || !cur.glyphs[before].numeral() || !cur.glyphs[after].numeral() {
 			continue
 		}
 		p.conf = math.Min(p.conf, missedPointConf)
 		glyphs := make([]glyph, 0, len(cur.glyphs)+1)
-		glyphs = append(glyphs, cur.glyphs[:at]...)
+		glyphs = append(glyphs, cur.glyphs[:before+1]...)
 		glyphs = append(glyphs, p)
-		cur.glyphs = append(glyphs, cur.glyphs[at:]...)
+		for _, g := range cur.glyphs[before+1 : after] {
+			if g.doubt {
+				cur.score += doubtCost // the point it stood for is found
+			}
+		}
+		cur.glyphs = append(glyphs, cur.glyphs[after:]...)
 		return cur
 	}
 	return cur
@@ -1073,6 +1103,9 @@ func (r *reading) offset(p image.Point) {
 	}
 	for i := range r.bars {
 		r.bars[i] = r.bars[i].Add(p)
+	}
+	if !r.tail.Empty() {
+		r.tail = r.tail.Add(p)
 	}
 }
 
@@ -1679,9 +1712,10 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if len(bars) == 0 {
 		return reading{}
 	}
-	clusters := splitPairs(m, clusterBars(m, bars, inkH))
+	clustered, apart := clusterBars(m, bars, points, inkTop, inkH)
+	clusters := splitPairs(m, clustered)
 	clusters, units := splitStacked(m, clusters, bars, inkH, wk)
-	clusters, points = attachDots(m, clusters, points, leaning)
+	clusters, points = attachDots(m, clusters, points, apart, leaning)
 	stroke := strokeEstimate(m, clusters, inkH, wk)
 	clusters = dropSpecks(m, clusters, bars, stroke, wk)
 	clusters, split := splitAttachedDots(m, clusters, stroke, inkH)
@@ -1720,12 +1754,25 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	for _, p := range cutPoints {
 		r.cutPoints = append(r.cutPoints, p.rect())
 	}
+	foot := 0 // the digits' baseline: the row under the lowest numeral
+	for _, g := range r.glyphs {
+		if g.numeral() {
+			foot = max(foot, g.ink.Max.Y)
+		}
+	}
 	for _, p := range points {
 		g := separator('.', p, rowH)
 		if cutPoint(p, m.h) {
 			if p.x1 >= m.w-1 {
 				// In the box's bottom corner, after the last digit: the
 				// frame round the display ("12:25" read 12:25.).
+				continue
+			}
+			if p.y0 > foot+max(1, stroke/2) {
+				// Under the row, clear of the digits' feet: what the box
+				// cut there is no point standing on their baseline (the
+				// edge of an odometer's window, blurred by a camera's
+				// sub-stream, read 105616 as 105.616).
 				continue
 			}
 			g.conf = math.Min(g.conf, missedPointConf)
@@ -1745,6 +1792,7 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if m.letters {
 		footOfL(&r, stroke)
 	}
+	missedPoints(&r, stroke, m.w)
 	endsAfterPoint(&r, marks, points, rowH)
 	return r
 }
@@ -2208,7 +2256,11 @@ func leanPair(up, down blob) bool {
 // digit fell apart into a "3" and a "?"), but the vertical bar runs on
 // above or below it: two digits' facing sides are lit on about the same
 // rows, a bar's end and the bar beside it are not.
-func clusterBars(m bitmap, bars []blob, inkH int) []blob {
+//
+// A decimal point between them keeps them apart too (pointApart), and the
+// points that did are returned (apart): attachDots leaves them out of the
+// glyph whose columns they fall in.
+func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []blob) {
 	sort.Slice(bars, func(i, j int) bool { return bars[i].x0 < bars[j].x0 })
 	join := max(1, int(math.Round(barJoinFrac*float64(inkH))))
 	side := sideBySideFrac * float64(inkH)
@@ -2318,7 +2370,16 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 	}
 	for _, b := range bars {
 		n := len(clusters)
-		if n > 0 && (b.x0 <= clusters[n-1].x1 || (b.x0 <= clusters[n-1].x1+join && !facing(b) && !above(b) && !tooWide(b))) {
+		sliver := n > 0 && b.x0 > clusters[n-1].x1 && b.x0 <= clusters[n-1].x1+join && !facing(b) && !above(b) && !tooWide(b)
+		if sliver {
+			if p, ok := pointApart(m, last, b, points, join, inkTop, inkH); ok {
+				sliver = false
+				if p != (blob{}) {
+					apart = append(apart, p)
+				}
+			}
+		}
+		if n > 0 && (b.x0 <= clusters[n-1].x1 || sliver) {
 			clusters[n-1] = clusters[n-1].merge(b)
 			last = append(last, b)
 		} else {
@@ -2326,7 +2387,7 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 			last = append(last[:0], b)
 		}
 	}
-	return clusters
+	return clusters, apart
 }
 
 // attachDots folds a "dot" inside a glyph's own columns back into that
@@ -2338,7 +2399,10 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 // it stands inside its columns too: its top leans out over the point. Then
 // a dot past all of the digit's ink in the dot's own rows is the point; a
 // bar of the digit has its ink on both sides, or none.
-func attachDots(m bitmap, clusters, dots []blob, leaning bool) (_, points []blob) {
+//
+// A dot that kept two clusters apart (apart, see pointApart) is a point
+// wherever it stands: a slanted 1's top leans out over its own point.
+func attachDots(m bitmap, clusters, dots, apart []blob, leaning bool) (_, points []blob) {
 	// after reports whether, in d's rows and c's columns, there is ink to
 	// the left of d and none to its right.
 	after := func(c, d blob) bool {
@@ -2358,6 +2422,10 @@ func attachDots(m bitmap, clusters, dots []blob, leaning bool) (_, points []blob
 	}
 	for _, d := range dots {
 		attached := false
+		if slices.Contains(apart, d) {
+			points = append(points, d)
+			continue
+		}
 		for i, c := range clusters {
 			if d.cx() >= float64(c.x0) && d.cx() <= float64(c.x1) && !(leaning && after(c, d)) {
 				clusters[i] = c.merge(d)

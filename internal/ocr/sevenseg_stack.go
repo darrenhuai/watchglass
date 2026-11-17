@@ -34,11 +34,34 @@ import (
 // and the digit is read in a cell of its own height.
 func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units []blob) {
 	fInk := float64(inkH)
-	var aspects []float64 // the full-size digits' width over height
+	members := func(c blob) []blob {
+		var mem []blob
+		for _, b := range bars {
+			if b.x0 >= c.x0 && b.x1 <= c.x1 && b.y0 >= c.y0 && b.y1 <= c.y1 {
+				mem = append(mem, b)
+			}
+		}
+		return mem
+	}
+	// The full-size digits' width over height. A cluster that may be a
+	// sign over a smaller digit is no measure while another digit is: in a
+	// row of two full-size digits and a 1 (21.0) the sign and the tenths
+	// under it, narrower than a digit, were half the measure, and judged
+	// against themselves the tenths were too wide to come apart. Nor is a
+	// cluster wider than a row height, which is digits run together.
+	var aspects, stacked []float64
 	for _, c := range clusters {
 		if float64(c.h()) >= smallDigitFrac*fInk && float64(c.w()) >= wideCellFrac*fInk {
-			aspects = append(aspects, float64(c.w())/float64(c.h()))
+			a := float64(c.w()) / float64(c.h())
+			if _, _, ok := stackCut(m, members(c), fInk); ok {
+				stacked = append(stacked, a)
+			} else if a <= cellMaxAspect {
+				aspects = append(aspects, a) // wider is digits run together
+			}
 		}
+	}
+	if len(aspects) == 0 {
+		aspects = stacked
 	}
 	if len(aspects) == 0 {
 		return clusters, nil // nothing to tell a smaller digit by
@@ -55,13 +78,7 @@ func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units
 	out := clusters[:0:0]
 	stroke := -1
 	for _, c := range clusters {
-		var mem []blob
-		for _, b := range bars {
-			if b.x0 >= c.x0 && b.x1 <= c.x1 && b.y0 >= c.y0 && b.y1 <= c.y1 {
-				mem = append(mem, b)
-			}
-		}
-		up, down, ok := stackCut(m, mem, fInk)
+		up, down, ok := stackCut(m, members(c), fInk)
 		ok = ok && float64(down.w()) <= maxAspect*float64(down.h())
 		if ok {
 			if stroke < 0 {
