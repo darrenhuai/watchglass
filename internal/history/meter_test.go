@@ -225,3 +225,88 @@ func TestCounterStateUpdated(t *testing.T) {
 		t.Fatalf("after take: %+v", c)
 	}
 }
+
+// A rise the counter holds as too fast is kept beside its last value, so
+// a restart, a Save or "Move the box with it" holds it again. Publishing
+// a value (SaveCounterLastAt) or taking an accept ends it.
+func TestCounterHeldRoundTrip(t *testing.T) {
+	s, path := openTemp(t)
+	if err := s.SaveCounterLast("meter", 4815.1); err != nil {
+		t.Fatal(err)
+	}
+	at, since := time.Unix(1700000600, 0), time.Unix(1700000000, 0)
+	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5}
+	if err := s.SaveCounterHeld("meter", h); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	c, ok, err := s2.LoadCounter("meter")
+	if err != nil || !ok || !c.HasHeld || c.Held != h || c.Last != 4815.1 {
+		t.Fatalf("after reopen: %+v ok=%v err=%v", c, ok, err)
+	}
+	if err := s2.SaveCounterLastAt("meter", 4815.2, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s2.LoadCounter("meter"); c.HasHeld {
+		t.Errorf("a published value left the hold: %+v", c.Held)
+	}
+	if err := s2.SaveCounterHeld("meter", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.SaveCounterAccept("meter", 4915.1); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s2.LoadCounter("meter"); !c.HasHeld {
+		t.Error("saving an accept dropped the hold before it was taken")
+	}
+	if err := s2.TakeCounterAccept("meter", 4915.1, 4915.1); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s2.LoadCounter("meter"); c.HasHeld || c.Last != 4915.1 {
+		t.Errorf("a taken accept left the hold: %+v", c)
+	}
+}
+
+// A counter_state table made before the held column (a build between
+// v0.1.12 and this one) gets it at open and keeps its rows.
+func TestCounterStateGetsTheHeldColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE counter_state (
+		watch      TEXT    PRIMARY KEY,
+		last       REAL    NOT NULL,
+		updated    INTEGER NOT NULL,
+		has_accept INTEGER NOT NULL DEFAULT 0,
+		accept     REAL    NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO counter_state (watch, last, updated) VALUES ('meter', 4815.1, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c, ok, err := s.LoadCounter("meter")
+	if err != nil || !ok || c.Last != 4815.1 || c.HasHeld {
+		t.Fatalf("the old row: %+v ok=%v err=%v", c, ok, err)
+	}
+	h := CounterHeld{Value: 4915.1, At: time.Unix(1700000600, 0), Since: time.Unix(1700000300, 0)}
+	if err := s.SaveCounterHeld("meter", h); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); !c.HasHeld || c.Held != h {
+		t.Errorf("the hold on an old table: %+v", c)
+	}
+}

@@ -41,16 +41,46 @@ type Report struct {
 	// but the value (or settled reading) in force still comes from before
 	// the dark spell: with confirm 3 the median takes a few readings to
 	// follow. Home Assistant keeps the Value unavailable until a fresh one
-	// is in force, so the old number is never shown as current. A counter
-	// never settles: its last total is still right.
+	// is in force, so the old number is never shown as current, and the
+	// Problem stays on ("reading again after no reading for 12 min") until
+	// then. A counter never settles: its last total is still right.
 	Settling bool
 	// Problem: the Problem sensor is on. Reason says why in a few words
 	// ("gate closed 17 min"), every reason when there is more than one.
 	// Since is when the earliest of them began, or, while Problem is off,
-	// when the last one ended (or the run started).
+	// when the last one ended (or the run started). A stale spell or a
+	// lost picture that began when the gate shut is the gate's cause, and
+	// a move keeps the offset it was first reported with.
 	Problem bool
 	Reason  string
 	Since   time.Time
+}
+
+// Reason prefixes the web UI looks for (StaleGateReason).
+const (
+	gateReason  = "gate closed "
+	staleReason = "no reading for "
+)
+
+// StaleGateReason is the gate's cause as Reason tells it ("gate closed 3
+// min") while the stale spell is told as the gate's, so the web UI can
+// say the same as Home Assistant instead of "no reading for 3 min"; ""
+// otherwise. A stale spell that isn't the gate's always has its own
+// cause.
+func (rp Report) StaleGateReason() string {
+	if !rp.Stale || !rp.Problem {
+		return ""
+	}
+	gate := ""
+	for _, part := range strings.Split(rp.Reason, "; ") {
+		switch {
+		case strings.HasPrefix(part, staleReason):
+			return ""
+		case strings.HasPrefix(part, gateReason):
+			gate = part
+		}
+	}
+	return gate
 }
 
 // reporter is the runner's Report bookkeeping. last is read by the web UI
@@ -75,6 +105,23 @@ type reporter struct {
 	unsettled bool
 	atStart   bool
 	seen      []string
+	// spellFrom is when the last stale spell began (its last clean
+	// reading), and backAt the first clean reading after it, zero until
+	// one: while the watch is settling, the Problem says how long the
+	// spell lasted, as of then, so its reason doesn't change every poll.
+	spellFrom time.Time
+	backAt    time.Time
+	// moveSince is the move the Problem's offset is about (its Since), and
+	// moveDX, moveDY that offset as first reported (moveOffset).
+	moveSince      time.Time
+	moveDX, moveDY int
+	// gateCause is the gate's cause as last told for a stale spell that
+	// is the gate's, gateClean that spell's last clean reading, and
+	// gateSeen the last poll it was told at with the gate shut: the spell
+	// stays the gate's to its end (buildReport).
+	gateCause cause
+	gateClean time.Time
+	gateSeen  time.Time
 }
 
 // fresh notes one poll for the unsettled state: clean says it read the
@@ -85,7 +132,7 @@ func (r *Runner) fresh(ev trigger.Event, clean bool) {
 	if !r.rep.unsettled || !clean {
 		return
 	}
-	if r.watch.Counter {
+	if r.watch.IsCounter() {
 		r.rep.unsettled, r.rep.seen = false, nil
 		return
 	}
@@ -133,6 +180,9 @@ func (r *Runner) noteReport(ctx context.Context, ev trigger.Event, err error) {
 	clean := err == nil && !r.gate.skipped && r.watch.Trigger.Type != "pixel_change" && r.eval.Clean(ev.Reading, ev.Unsure)
 	if clean {
 		r.rep.lastClean = now
+		if r.rep.unsettled && !r.rep.atStart && r.rep.backAt.IsZero() {
+			r.rep.backAt = now
+		}
 	}
 	r.fresh(ev, clean)
 	rp := r.buildReport(now)
@@ -141,6 +191,7 @@ func (r *Runner) noteReport(ctx context.Context, ev trigger.Event, err error) {
 	}
 	if rp.Stale {
 		r.rep.unsettled, r.rep.atStart, r.rep.seen = true, false, nil
+		r.rep.spellFrom, r.rep.backAt = rp.LastClean, time.Time{}
 	}
 	r.rep.mu.Lock()
 	// LastClean moves on every clean poll; only the web UI's "No reading
@@ -187,19 +238,71 @@ func (r *Runner) buildReport(now time.Time) Report {
 	if held != nil {
 		cs = append(cs, cause{heldReason(*held, r.watch), heldSince})
 	}
-	if g := r.Gate(); g.Gated && g.Long {
-		cs = append(cs, cause{"gate closed " + reasonSpan(now.Sub(g.ClosedSince)), g.ClosedSince})
-	}
+	// A gate that is shut, and a stale spell or a lost picture that began
+	// when it shut, are one story: a dark lens or a display that stopped
+	// on another page closes the gate, leaves nothing to read, and hides
+	// the picture around the box, at the same poll. They are told as the
+	// gate's one cause, with one span, instead of three that tick over at
+	// different polls. A stale spell is the gate's when the gate shut in
+	// its first half, so the gate is most of why nothing was read: a few
+	// '?' while the light fades, or a shaky camera's odd misread, often
+	// come between the last clean reading and the gate shutting. A spell
+	// that was mostly '?' with the gate open, or was already told before
+	// the gate shut, stays its own cause.
+	g := r.Gate()
+	shut := g.Gated && !g.Open && !g.ClosedSince.IsZero()
+	staleWithGate := rp.Stale && shut && !g.ClosedSince.After(clean.Add(time.Duration(r.watch.StaleAfter)/2))
+	var st drift.Status
 	if r.Drift != nil {
-		switch st := r.Drift.Status(); st.State {
-		case drift.Moved:
-			cs = append(cs, cause{"camera moved " + strings.Replace(drift.Offset(st.DX, st.DY), " and ", ", ", 1), st.Since})
-		case drift.Lost:
+		st = r.Drift.Status()
+	}
+	lostWithGate := st.State == drift.Lost && shut && r.sameSpell(st.Since, g.ClosedSince)
+	switch {
+	case shut && (g.Long || staleWithGate || lostWithGate):
+		c := cause{gateReason + reasonSpan(now.Sub(g.ClosedSince)), g.ClosedSince}
+		cs = append(cs, c)
+		if staleWithGate {
+			r.rep.gateCause, r.rep.gateClean, r.rep.gateSeen = c, clean, now
+		}
+	case rp.Stale && !r.rep.gateCause.since.IsZero() && r.rep.gateClean.Equal(clean) && now.Sub(r.rep.gateSeen) < time.Duration(r.watch.StaleAfter):
+		// A stale spell told as the gate's stays the gate's until a
+		// clean reading ends it: the polls after the gate opens often
+		// read '?' (the display lighting up, a shaky camera that moved
+		// and reads a digit short for a while), and telling them as "no
+		// reading" would send Home Assistant another reason and since.
+		// The reason it was told last is kept as it was, unless the gate
+		// has been open for stale_after with nothing read: then the
+		// display itself can't be read, and that is its own cause.
+		staleWithGate = true
+		cs = append(cs, r.rep.gateCause)
+	}
+	if !rp.Stale {
+		r.rep.gateCause = cause{}
+	}
+	switch st.State {
+	case drift.Moved:
+		dx, dy := r.moveOffset(st)
+		cs = append(cs, cause{"camera moved " + strings.Replace(drift.Offset(dx, dy), " and ", ", ", 1), st.Since})
+	case drift.Lost:
+		if !lostWithGate {
 			cs = append(cs, cause{"box not in view", st.Since})
 		}
 	}
-	if rp.Stale {
-		cs = append(cs, cause{"no reading for " + reasonSpan(now.Sub(clean)), clean})
+	switch {
+	case rp.Stale && !staleWithGate:
+		cs = append(cs, cause{staleReason + reasonSpan(now.Sub(clean)), clean})
+	case rp.Settling:
+		// The display reads again, but the Value stays unavailable until
+		// a value read since is in force: the Problem stays on until
+		// then, so Home Assistant never shows it off with no Value.
+		from, back := r.rep.spellFrom, r.rep.backAt
+		if from.IsZero() {
+			from = clean
+		}
+		if back.IsZero() {
+			back = now
+		}
+		cs = append(cs, cause{"reading again after no reading for " + reasonSpan(back.Sub(from)), from})
 	}
 	if len(cs) == 0 {
 		// Off since now when it was on, and when Home Assistant first
@@ -225,6 +328,23 @@ func (r *Runner) buildReport(now time.Time) Report {
 	}
 	rp.Reason = strings.Join(texts, "; ")
 	return rp
+}
+
+// sameSpell reports whether a and b, the starts of two causes, are the
+// same moment as far as the polls can tell: within an interval and a half
+// of each other (the longer of interval and max_interval, which a poll
+// before the gate shut may have backed off to; the half covers the time a
+// poll takes).
+func (r *Runner) sameSpell(a, b time.Time) bool {
+	gap := time.Duration(r.watch.Interval)
+	if m := time.Duration(r.watch.MaxInterval); m > gap {
+		gap = m
+	}
+	d := a.Sub(b)
+	if d < 0 {
+		d = -d
+	}
+	return d <= gap+gap/2
 }
 
 // heldReason is a held value in a few words, with the watch's unit:

@@ -62,3 +62,18 @@ func driftRead(w config.Watch, ev trigger.Event) drift.Read {
 	}
 	return drift.ReadClean
 }
+
+// moveOffset is the offset the Problem's reason gives for st, a move: the
+// one the move was first reported with (its alert, or the first Report
+// after a restart that found it saved), for as long as the move lasts. The
+// check goes on refining the offset (the watch page shows that one), and
+// on a camera that shakes by a pixel or two it changes many times an
+// hour; each change would be a new retained message and a row in Home
+// Assistant's history, for a camera that stayed where it was. It runs on
+// the poll goroutine.
+func (r *Runner) moveOffset(st drift.Status) (dx, dy int) {
+	if !st.Since.Equal(r.rep.moveSince) {
+		r.rep.moveSince, r.rep.moveDX, r.rep.moveDY = st.Since, st.DX, st.DY
+	}
+	return r.rep.moveDX, r.rep.moveDY
+}
