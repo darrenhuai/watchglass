@@ -168,6 +168,9 @@ func (f *FFmpeg) Grab(ctx context.Context) (image.Image, error) {
 
 func runFFmpeg(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// On Windows, a console of its own, so closing watchglass's window
+	// doesn't kill a grab in flight (console_windows.go).
+	ownConsole(cmd)
 	// WaitDelay force-kills an ffmpeg that ignores context cancellation
 	// instead of leaking the process and blocking the poll goroutine.
 	cmd.WaitDelay = 2 * time.Second

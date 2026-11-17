@@ -79,13 +79,7 @@ archives:
 checksum:
   name_template: checksums.txt
 changelog:
-  use: github
-  sort: asc
-  filters:
-    exclude:
-      - "^chore"
-      - "^test"
-      - "^docs"
+  disable: true
 release:
   draft: false
   prerelease: auto
@@ -108,3 +102,5 @@ release:
     ```
 
     Then open http://127.0.0.1:8080.
+  footer: |
+    Every commit since {{ .PreviousTag }}: https://github.com/darrenhuai/watchglass/compare/{{ .PreviousTag }}...{{ .Tag }}

@@ -625,7 +625,7 @@ func (r *Runner) report(d Delivery) {
 // it must never manufacture a Down transition — and the notification, MQTT
 // "offline", and registry verdict that fan out from one — on the way out.
 func (r *Runner) pollFailed(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.endedWithConsole(ctx, err) {
 		return err
 	}
 	if hev, changed := r.health.Failure(err); changed {
@@ -639,6 +639,36 @@ func (r *Runner) pollFailed(ctx context.Context, err error) error {
 		}
 	}
 	return err
+}
+
+// statusControlCExit is the exit code Windows gives a program that a
+// console event ended: Ctrl+C, Ctrl+Break or closing its window.
+const statusControlCExit = 0xC000013A
+
+// consoleExitGrace is how long endedWithConsole waits for the watch's
+// context to end.
+const consoleExitGrace = 2 * time.Second
+
+// endedWithConsole reports whether err is a child (ffmpeg, tesseract,
+// rapidocr) that a console event ended while watchglass itself was
+// stopping. The same event stops watchglass, but the child can die first,
+// before ctx has been cancelled, and its failure would then count as a
+// real one on the way out: a false "down" alert, and a "recovered" one
+// on the next start. Children run on a console of their own (ownConsole
+// in source and ocr), so this is the second guard: it waits a moment for
+// ctx to end, and a child ended that way while watchglass carries on still
+// counts.
+func (r *Runner) endedWithConsole(ctx context.Context, err error) bool {
+	var exit interface{ ExitCode() int }
+	if !errors.As(err, &exit) || uint32(exit.ExitCode()) != statusControlCExit {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return true
+	case <-r.clock.After(consoleExitGrace):
+		return false
+	}
 }
 
 // pollSucceeded records a poll that produced a reading.

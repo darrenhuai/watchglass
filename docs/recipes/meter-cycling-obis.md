@@ -96,5 +96,6 @@ The Live panel shows only the readings from frames where the gate was open, and 
 ## What can still go wrong
 
 - A register that shows for less than one poll interval may never be seen. Shorten `interval`, or ask the meter's menu for a longer display time.
+- On an RTSP camera each poll takes several seconds to get a keyframe, so a poll lands every interval plus that. A register shown for less than that may be missed for a while. Give it a longer display time if the meter allows, or use a snapshot URL.
 - A code read wrong in a way that still matches the pattern (`1.8.0` misread as itself while the meter shows `1.6.0`) lets another register's total through. Anchored patterns and `confirm` keep this rare; `max_rise` on a counter catches a jump to a much bigger total.
 - Some meters mark the register with an arrow or a tariff symbol rather than digits. The gate reads text and digits only, so a symbol the engine can't read can't be gated on.

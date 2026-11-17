@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"fmt"
 	"os"
-	"os/exec"
 	"syscall"
 	"unsafe"
 )
@@ -32,9 +31,11 @@ func launchedFromExplorer() bool {
 	return n == 1
 }
 
-// openBrowser opens url in the default browser.
+// openBrowser opens url in the default browser, outside watchglass's job
+// (job_windows.go), so the browser stays open when watchglass ends.
 func openBrowser(url string) error {
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	_, _, err := startOutsideJob("rundll32", "url.dll,FileProtocolHandler", url)
+	return err
 }
 
 // waitForEnter keeps a double-clicked console window open until the

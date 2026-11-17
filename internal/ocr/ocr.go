@@ -77,6 +77,9 @@ func execRun(ctx context.Context, bin string, stdin []byte, args ...string) ([]b
 // execRunEnv is execRun with the environment env (nil: this process's).
 func execRunEnv(ctx context.Context, env []string, bin string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// On Windows, a console of its own, so closing watchglass's window
+	// doesn't kill a read in flight (console_windows.go).
+	ownConsole(cmd)
 	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stderr bytes.Buffer
