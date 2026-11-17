@@ -101,7 +101,8 @@ func TestPrepareDemoLeavesTheWorkingConfigAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Watches) != 2 || cfg.Watches[0].Source != "demo:printer" || cfg.Watches[1].Source != "demo:sevenseg" {
+	if len(cfg.Watches) != 4 || cfg.Watches[0].Source != "demo:printer" || cfg.Watches[1].Source != "demo:sevenseg" ||
+		cfg.Watches[2].Source != "demo:meter" || cfg.Watches[3].Source != "demo:boiler" {
 		t.Errorf("demo watches = %+v", cfg.Watches)
 	}
 

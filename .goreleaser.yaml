@@ -86,7 +86,9 @@ release:
   header: |
     ## Try it
 
-    No camera needed, the demo runs two built-in fake cameras:
+    No camera needed. The demo runs four built-in fake cameras: a printer, a
+    scale, an electricity meter whose kWh total becomes a counter, and a boiler
+    that shows the fault code E4.
 
     ```
     docker run --rm -p 127.0.0.1:8080:8080 -e WATCHGLASS_DEMO=1 ghcr.io/darrenhuai/watchglass:{{ .Version }}

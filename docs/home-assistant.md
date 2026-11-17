@@ -36,7 +36,7 @@ Each watch becomes a device named `watchglass <watch name>` with these entities:
 
 HA puts the device name in front, so the Value of a watch called `boiler` is "watchglass boiler Value", with the entity ID `sensor.watchglass_boiler_value`.
 
-![A watch's device page in Home Assistant: Health, Motion, Problem, Reading, Snapshot and Value](img/ha-device.png)
+![A meter watch's device page in Home Assistant while its display is dark: Health connected, Problem on, Reading and Value unavailable, and beside it the Problem sensor's details with the reason no reading for 3 min](img/ha-device.png)
 
 State is published with the retain flag, so it survives an HA restart. watchglass announces its own availability with an MQTT last-will message, so its entities go unavailable if it stops. It only publishes changes.
 
@@ -142,7 +142,7 @@ If the broker is down, watchglass keeps watching, retries at least every 15 seco
 
 The watchglass add-on runs the same image inside Home Assistant (amd64 and aarch64) and opens from the Home Assistant sidebar, behind Home Assistant's own login, with no port open on your network unless you map one. With the Mosquitto broker add-on next to it, the `mqtt:` block above with `tcp://core-mosquitto:1883` and an HA user's login is all it needs.
 
-![The watchglass add-on open from the Home Assistant sidebar](img/addon-sidebar.png)
+![The watchglass add-on open from the Home Assistant sidebar, connected to Home Assistant, with four watches: a printer that finished, a scale reading 25.3 kg, an electricity meter counting kWh and a boiler showing fault code E4](img/addon-sidebar.png)
 
 It's experimental. It was checked on Home Assistant 2026.10.0 with Supervisor 2026.09.3 on amd64, in Home Assistant's add-on development container, but not yet on Home Assistant OS or a Raspberry Pi. See [addon/DOCS.md](../addon/DOCS.md) for how to install it, how to reach it directly if you want to, and what to watch out for.
 

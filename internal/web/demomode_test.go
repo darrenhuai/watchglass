@@ -108,15 +108,17 @@ func TestEmptyStateOffersADemoWatch(t *testing.T) {
 	}
 }
 
-// A demo source other than the two scenes is refused at create, in words
-// that name the two that exist.
+// A demo source other than the built-in scenes is refused at create, in
+// words that name the ones that exist.
 func TestUnknownDemoSourceIsRefused(t *testing.T) {
 	s, _ := newTestServer(t)
 	resp, body := postForm(t, s.Handler(), "/watch/new", url.Values{"name": {"d"}, "source": {"demo:camera"}})
-	if resp.StatusCode != 400 || !strings.Contains(body, "A demo source is demo:printer or demo:sevenseg.") {
+	if resp.StatusCode != 400 || !strings.Contains(body, "A demo source is demo:printer, demo:sevenseg, demo:meter or demo:boiler.") {
 		t.Errorf("status %d; body:\n%s", resp.StatusCode, body)
 	}
-	if _, err := config.SourceKind("demo:sevenseg"); err != nil {
-		t.Errorf("demo:sevenseg should be a valid source: %v", err)
+	for _, src := range []string{"demo:sevenseg", "demo:meter", "demo:boiler"} {
+		if _, err := config.SourceKind(src); err != nil {
+			t.Errorf("%s should be a valid source: %v", src, err)
+		}
 	}
 }

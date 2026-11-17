@@ -216,7 +216,7 @@ With `go install`, run the same `go install` line again.
 | `-ingress-from` | `172.30.32.2` | The one address ingress requests come from (the Supervisor's). Only change it to test against a stand-in proxy. |
 | `-tesseract` | found automatically | The tesseract binary, when it isn't on PATH or in the usual install folders. |
 | `-python` | `python3`, then `python` | The Python that has rapidocr. |
-| `-demo` | off | Run the built-in demo: two fake cameras and two watches, with their own config in the temp folder, reset on every start. `-config` and `-db` are ignored. The environment variable `WATCHGLASS_DEMO=1` does the same. |
+| `-demo` | off | Run the built-in demo: four fake cameras (a printer, a scale, an electricity meter and a boiler) and a watch on each, with their own config in the temp folder, reset on every start. `-config` and `-db` are ignored. The environment variable `WATCHGLASS_DEMO=1` does the same. |
 | `-healthcheck` | | Exit 0 if a watchglass answers on `-listen`, 1 if not. For container health checks. |
 | `-version` | | Print the version and exit. |
 

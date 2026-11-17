@@ -9,7 +9,7 @@ A watch's `source` is where watchglass gets a frame from each time it polls. For
 | `v4l2:/dev/video0` | a Linux webcam or capture card | ffmpeg |
 | `dshow:video=Camera Name` | a Windows webcam or capture card | ffmpeg |
 | `ffmpeg:<args>` | anything ffmpeg can open, including your own screen; the args go to ffmpeg as they are | ffmpeg |
-| `demo:printer`, `demo:sevenseg` | the fake cameras built into watchglass | nothing |
+| `demo:printer`, `demo:sevenseg`, `demo:meter`, `demo:boiler` | the fake cameras built into watchglass: a 3D printer's screen, a scale, an electricity meter and a boiler | nothing |
 
 A webcam or capture card can be opened by one program at a time, so grabs from the same device take turns: two watches on one webcam, or the detail page's snapshot while a poll is running, wait for each other instead of failing.
 
