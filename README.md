@@ -15,9 +15,9 @@ You have a device whose only output is its screen: a boiler, a heat pump, a 3D p
 docker run --rm --pull always -p 127.0.0.1:8080:8080 -e WATCHGLASS_DEMO=1 ghcr.io/darrenhuai/watchglass
 ```
 
-Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it starts in a second or two (offline, drop `--pull always`). Two demo watches fire about 25 seconds in; this clip is that run, and its ntfy alerts go to a local test receiver:
+Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it starts in a second or two (offline, drop `--pull always`). Three demo watches fire about 25 seconds in and a fourth counts a meter's kWh; this clip sets up such a counter:
 
-<img src="docs/demo.gif" width="640" alt="Setting up a watch in the watchglass web UI: the pattern (?i)print complete is typed in, a new box is drawn over a 3D printer's status line, Test this region reads PRINTING 34% at 95% confidence and says the condition isn't met yet, a test notification goes to an ntfy server (a local test receiver), the watch is saved, and when the screen changes to PRINT COMPLETE the watch shows FIRED · SENT">
+<img src="docs/demo.gif" width="640" alt="Setting up a meter in the watchglass web UI: a new watch on the built-in meter camera, the Meter or logger preset, a box drawn over the six amber digits, Test this region reading 04833.2 with every digit at 100%, Unit kWh, Device class energy (which makes it a counter), Max rise 1, Save, and the Live panel saying Counter 4833.5 kWh published">
 
 - **Draw, test, save.** Drag a box over the live frame and see what it reads before you save. No YAML.
 - **Reads the screen.** Seven-segment digits and codes like E4 on LED, VFD and backlit displays (built-in decoder, no ssocr), printed text (tesseract), or pixel change.
@@ -66,11 +66,17 @@ Other services take the URL forms in [docs/notifications.md](docs/notifications.
 
 ## Screenshots
 
-![The watch list: three watches on the built-in demo cameras, their last readings and when each fired, and Home Assistant: connected in the top bar](docs/img/dashboard.png)
+![The watch list: four watches on the built-in demo cameras, a printer showing PRINT COMPLETE, a scale at 25.3 with its value in kg, a house meter reading 04822.1 with its counter at 4822 kWh, and a boiler showing E4, three of them fired seconds ago, and Home Assistant: connected in the top bar](docs/img/dashboard.png)
 
-![A watch's detail page: a box over PRINT COMPLETE on a printer screen, a Test result that reads it at 96% confidence and says the condition is met, and the trigger settings](docs/img/region-editor.png)
+![A boiler's two-digit panel showing E4: Letters is ticked, the pattern is ^E4$, and Test this region reads E4 with both characters at 100% and says the condition is met](docs/img/fault-code.png)
 
-![The seven-segment reader on an LED scale: Test reads 25.3, each digit at 100% confidence, above the threshold of 25](docs/img/sevenseg.png)
+![A meter counter's Live panel holding back a misread: the display reads 05821.3, the counter stays at 4821.3 kWh, the panel says 5821.3 kWh is 1000 above the last value in one reading, with a button to accept 5821.3 kWh as the new value](docs/img/held-back.png)
+
+![A meter whose camera moved: the Live panel says the picture around the box moved about 16 px right and 7 px down, with the buttons Move the box with it and The new position is fine](docs/img/camera-moved.png)
+
+![A watch's detail page: a box over PRINT COMPLETE on a printer screen, a Test result that reads it at 96% confidence and says the condition is met, and the trigger settings with the Gate section](docs/img/region-editor.png)
+
+![The seven-segment reader on an LED scale: Test reads 25.3, each digit at 100% confidence, above the threshold of 25, with Letters left off under the sevenseg engine](docs/img/sevenseg.png)
 
 ## Recipes
 

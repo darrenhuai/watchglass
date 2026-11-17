@@ -7,7 +7,7 @@ watchglass -demo
 ```
 
 That's all it takes: just the binary, with no camera, no Python and no clone. It starts
-two fake cameras built into watchglass and two watches on them, then prints
+four fake cameras built into watchglass and a watch on each, then prints
 the address to open:
 
 - `demo-printer` reads a 3D printer's LCD (`source: demo:printer`) and
@@ -15,11 +15,24 @@ the address to open:
   the watch fires when the pixels flip to the inverted "complete" screen.
 - `demo-scale` reads a seven-segment readout with the built-in decoder
   (`source: demo:sevenseg`) and fires when it goes above 25.
+- `demo-meter` reads an electricity meter's kWh total (`source: demo:meter`)
+  and records it as a counter: unit kWh, device class energy, the way a
+  meter goes on Home Assistant's Energy dashboard, with a rise limit
+  (`max_rise`) that holds back a misread digit. It never sends an alert.
+- `demo-boiler` reads a boiler's two-digit panel (`source: demo:boiler`)
+  with letters on, and fires when it shows the fault code `E4`.
 
-Each camera plays a 40 second loop: five frames 4 seconds apart, then the
-last frame held for 20 seconds. Both watches fire about 25 seconds after
-the start (the held frame arrives at 20 s, then Confirm needs a reading or
-two), and again on every loop after their 30 s cooldown.
+The printer, the scale and the boiler each play a 40 second loop: five
+frames 4 seconds apart, then the last frame held for 20 seconds. Their
+watches fire about 25 seconds after the start (the held frame arrives at
+20 s, then Confirm needs a reading or two), and again on every loop after
+their 30 s cooldown. The meter starts at `04821.3` and climbs 0.1 kWh every
+4 seconds, so its counter publishes a higher total every few seconds and
+never holds one back. The meter starts again from `04821.3` whenever
+watchglass starts. That's fine for `-demo`, which starts with an empty
+history, but a counter on `demo:meter` in your own config will hold the
+lower number back after a restart until you press **Accept**, as it would
+for a real meter that was replaced.
 
 The demo writes its own config and history to a `watchglass-demo` folder
 in the temp directory (`watchglass-demo-<uid>` on Linux and macOS, where
@@ -48,6 +61,15 @@ throwaway Pillow script (PIL, `ImageFont.truetype` on `consola.ttf`) and
 committed as-is. The rig has no runtime image-generation dependency. They
 live next to the Go code that embeds them, and `fakecam.py` serves the same
 files.
+
+The meter and the boiler come from the same kind of throwaway Pillow
+script. The boiler is six frames, `internal/demo/frames/boiler/frame_0.png`
+.. `frame_5.png` (640x360): a blue two-digit panel showing `52`, `55`, `58`,
+`61`, `63`, then `E4`. The meter is drawn while it runs:
+`internal/demo/frames/meter/panel.png` is its face with every digit unlit,
+and `digits.png` holds the ten lit digits, which watchglass lays over the
+face for the number the meter has reached. Every frame of both reads at
+100% with the built-in decoder (`go test ./internal/demo` checks it).
 
 ## Run it
 

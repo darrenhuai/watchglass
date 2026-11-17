@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/darrenhuai/watchglass/internal/demo"
 )
 
 // The watch list refreshes itself in the background (static/index.js
@@ -224,16 +226,21 @@ func TestAddFormPatternsAgreeWithServer(t *testing.T) {
 	// depends on ffmpeg being installed.
 	for _, ok := range []string{"http://cam/snap.jpg", "https://cam/snap.jpg", "rtsp://cam/stream", "rtsps://cam/stream",
 		"v4l2:/dev/video0", "dshow:video=Cam", "ffmpeg:-i x", "ffmpeg: -i x", "  http://cam/snap.jpg  ",
-		"demo:printer", "demo:sevenseg", "demo: printer", " demo:sevenseg "} {
+		"demo:printer", "demo:sevenseg", "demo:meter", "demo:boiler", "demo: printer", " demo:sevenseg "} {
 		if !srcPat.MatchString(ok) {
 			t.Errorf("source pattern rejects %q, which the server accepts", ok)
+		}
+	}
+	for _, scene := range demo.Scenes {
+		if !srcPat.MatchString(demo.Prefix + scene) {
+			t.Errorf("source pattern rejects the demo camera %s%s", demo.Prefix, scene)
 		}
 	}
 	// The names here are plain counters: a source with "/" in a name would
 	// be rejected for the name, not the source.
 	n := 0
 	for _, bad := range []string{"notaurl", "cam/snap.jpg", "ftp://cam/x", "http://", "http://   ", "rtsp://", "v4l2:", "ffmpeg:", "ffmpeg:  ", "http:/cam", "", "  ",
-		"demo:", "demo:  ", "demo:camera", "demo:printerx", "demo:printer sevenseg"} {
+		"demo:", "demo:  ", "demo:camera", "demo:printerx", "demo:printer sevenseg", "demo:meters", "demo:boiler meter"} {
 		if srcPat.MatchString(bad) {
 			t.Errorf("source pattern accepts %q, which the server rejects", bad)
 		}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/hass"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
@@ -35,7 +36,7 @@ func main() {
 	ingressFrom := flag.String("ingress-from", supervisorAddr, "the one address ingress requests come from (the Supervisor's); only change it to test against a stand-in proxy")
 	python := flag.String("python", "", "Python interpreter for engine: rapidocr (default: first of python3, python on PATH that imports rapidocr)")
 	tesseract := flag.String("tesseract", "", "tesseract binary for reading text (default: tesseract on PATH, else where the installers put it, on Windows %ProgramFiles%\\Tesseract-OCR)")
-	demoMode := flag.Bool("demo", false, "try watchglass on two built-in fake cameras, with its own config in the temp dir that is reset on every start; -config and -db are not touched (also WATCHGLASS_DEMO=1)")
+	demoMode := flag.Bool("demo", false, "try watchglass on its built-in fake cameras (a printer, a scale, an electricity meter and a boiler), with its own config in the temp dir that is reset on every start; -config and -db are not touched (also WATCHGLASS_DEMO=1)")
 	healthcheck := flag.Bool("healthcheck", false, "check that the watchglass on -listen answers: exit 0 if it does, 1 if not (for container health checks)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -142,7 +143,7 @@ func run(o options) error {
 		}
 		defer d.unlock()
 		demoDir, o.configPath, o.dbPath = d.dir, d.cfgPath, d.dbPath
-		log.Printf("demo: two fake cameras; config and history in %s, reset on every start", d.dir)
+		log.Printf("demo: %d fake cameras and %d watches; config and history in %s, reset on every start", len(demo.Scenes), demo.Watches, d.dir)
 		if engines.Tesseract == nil {
 			log.Printf("demo: tesseract isn't installed, so demo-printer watches for the pixels changing instead of reading PRINT COMPLETE")
 		}
