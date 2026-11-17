@@ -22,7 +22,9 @@
      offset the page didn't show. Its own top-level block, apart from
      .live-status: app.js swaps .live-status whenever the readout changes
      (every reading), and a button inside it lost its focus each time.
-     This block changes only when the check says something new. */}}
+     This block changes only when the check says something new. A watch
+     not set up yet has no box of its own, so its note about the box is
+     left out until it is saved. */}}
 <div class="live-drift">
 {{with .Drift}}{{if .Warn}}<div class="drift-warn">
   <p class="drift-text">{{if eq .State "moved"}}The picture around this box moved about {{.Offset}} since <time class="mono" datetime="{{isoTime .Since}}">{{.Since.Format "15:04"}}</time>. Readings may be wrong until the box is moved.{{else}}The picture around this box hasn't been in view since <time class="mono" datetime="{{isoTime .Since}}">{{.Since.Format "15:04"}}</time>. Is the camera covered or pointed elsewhere? Readings may be wrong until it is back.{{end}}</p>
@@ -31,7 +33,7 @@
     <form method="post" action="{{watchURL .Base .Name "/keep-box"}}"><button type="submit" class="btn btn-outline">{{if eq .State "moved"}}The new position is fine{{else}}The new picture is fine{{end}}</button></form>
   </div>
 </div>
-{{else}}<p class="drift-note">{{.Note}}</p>
+{{else if not $.NotSetUp}}<p class="drift-note">{{.Note}}</p>
 {{end}}{{end}}
 </div>
 <div class="live-status" data-state="{{.Status.State}}" data-summary="{{shortErr .Status.Message}}" data-hint="{{errHint .Status.Message}}" data-message="{{.Status.Message}}" data-delivery="{{.Delivery.State}}"{{if .Recent}}{{with index .Recent 0}} data-fired="{{.Fired}}" data-ts="{{.TS.UnixNano}}"{{end}}{{end}}>
@@ -44,7 +46,7 @@
 {{if .Recent}}
 {{$latest := index .Recent 0}}{{$r := readingFor .Trigger .Engine $latest.Reading $latest.Unsure}}
 <div class="readout">
-  <span class="led {{if eq .Status.State "stopped"}}led-stopped{{else if eq .Status.State "error"}}led-error{{else if $latest.Fired}}led-amber{{else if or (and $r.Unreadable (not $r.Matched)) $r.Skipped}}led-unsure{{else}}led-green{{end}}" aria-hidden="true"></span>
+  <span class="led {{if eq .Status.State "stopped"}}led-stopped{{else if eq .Status.State "error"}}led-error{{else if $latest.Fired}}led-amber{{else if or .NotSetUp (and $r.Unreadable (not $r.Matched)) $r.Skipped}}led-unsure{{else}}led-green{{end}}" aria-hidden="true"></span>
   {{/* Two rows at every width (style.css): LED, label, fired tag and the
        time on the first, the reading full width under them. */}}
   <span class="readout-label">Latest reading</span>
@@ -52,11 +54,13 @@
   <time class="readout-ts mono" datetime="{{isoTime $latest.TS}}">{{$latest.TS.Format "15:04:05"}}</time>
   {{/* What the watch does with a '?', a blank or a letter (viewReadingFor):
        a pattern that matches a '?' is working as written; a numeric watch
-       skips all three. */}}
-  {{if $r.Matched}}<p class="readout-hint">{{matchedNote}}</p>
+       skips all three. A watch still as Create made it compares the
+       whole picture (notSetUp in formview.go): it says so instead. */}}
+  {{if $.NotSetUp}}<p class="readout-hint">Not set up yet. Until you save it, the watch looks for any change in the whole picture, so these readings don't mean anything yet.</p>
+  {{else if $r.Matched}}<p class="readout-hint">{{matchedNote}}</p>
   {{else if and $r.Placeholder $r.Skipped}}<p class="readout-hint">{{blankSkippedNote}}</p>
   {{else if and $r.Lettered $r.Skipped}}<p class="readout-hint">{{letterNote}}</p>
-  {{else if $r.Unreadable}}<p class="readout-hint">The seven-segment decoder couldn't read any digit{{if $r.Skipped}}, so the watch skips this reading and keeps its last state{{end}}. Tighten the region around the digits or adjust Binarize.</p>
+  {{else if $r.Unreadable}}<p class="readout-hint">The seven-segment decoder couldn't read any digit{{if $r.Skipped}}, so the watch skips this reading and keeps its last state{{end}}. That is expected while the display is dark or covered; otherwise tighten the region around the digits or adjust Binarize.</p>
   {{else if $r.Partial}}<p class="readout-hint"><span class="digit-unknown" aria-hidden="true">?</span><span class="sr-only">A question mark</span> marks a digit the seven-segment decoder couldn't read or wasn't sure of{{if $r.Skipped}}, so the watch skips this reading and keeps its last state{{end}}. Tighten the region around the digits or adjust Binarize.</p>{{end}}
   {{/* Confirm progress (confirmProgress in livefeed.go): the reading meets
        the trigger, and this many in a row so far of the Confirm needed;
@@ -108,14 +112,15 @@
      take the alert is still to be tried again, the line says so and when
      (the fragment is re-fetched, so the wait counts down). After a restart, until
      the watch raises an alert, the line is about the fire before it
-     ("restored", from the history database). */}}
+     ("restored", from the history database). A watch not set up yet
+     says so in its readout and nothing about alerts it has no use for. */}}
 {{with .Delivery}}{{if eq .State "failed"}}<p class="delivery delivery-failed">Last alert{{.KindNote}} at <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time> could not be delivered: {{.Text}} Use <a href="#notify-test">Send test notification</a> to check the URL.</p>
 {{else if eq .State "dropped"}}<p class="delivery delivery-failed">Last alert{{.KindNote}} at <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time> was not sent: {{.Text}}{{if .Again}} If the condition still holds, it goes out again.{{end}}{{with .More}} {{.}}{{end}}</p>
 {{else if eq .State "retrying"}}<p class="delivery delivery-retrying">{{.Text}}; trying again {{.NextText}}. The alert{{.KindNote}} from <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time> is kept until it gets through or {{.Gone}} ({{.TriesText}}).{{with .More}} {{.}}{{end}}</p>
 {{else if eq .State "sending"}}<p class="delivery delivery-sending">Sending the alert from <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time>…</p>
 {{else if eq .State "sent"}}<p class="delivery delivery-sent"><span class="delivery-mark" aria-hidden="true">✓</span>{{if and (gt .Tries 1) (not .SentAt.IsZero)}}Last alert{{.KindNote}}, from <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time>, went out at <time class="mono" datetime="{{isoTime .SentAt}}">{{.SentAt.Format "15:04:05"}}</time> after {{.Tries}} tries.{{else}}Last alert{{.KindNote}} sent at <time class="mono" datetime="{{isoTime .At}}">{{.At.Format "15:04:05"}}</time>.{{end}}</p>
 {{else if eq .State "restored"}}<p class="delivery delivery-restored">{{if .Sent}}<span class="delivery-mark" aria-hidden="true">✓</span>Last alert sent at <time class="mono" datetime="{{isoTime .At}}">{{.AtText}}</time>, before watchglass restarted.{{else}}Last fired at <time class="mono" datetime="{{isoTime .At}}">{{.AtText}}</time>, before watchglass restarted. That alert may not have gone out, so it goes out again if the condition still holds.{{end}}</p>
-{{else if eq .State "none"}}<p class="delivery delivery-none">No notification URLs: fires are only shown here{{if .MQTT}} and sent to MQTT{{end}}. <a href="#f-notify">Add one under Notify</a>.</p>
+{{else if and (eq .State "none") (not $.NotSetUp)}}<p class="delivery delivery-none">No notification URLs: fires are only shown here{{if .MQTT}} and sent to MQTT{{end}}. <a href="#f-notify">Add one under Notify</a>.</p>
 {{end}}{{end}}
 </div>
 {{if .Tiles}}

@@ -125,6 +125,43 @@ type Server struct {
 	gateOf func(name string) (runner.GateStatus, bool)
 	// reportOf stands in for the supervisor's Report in tests (stale.go).
 	reportOf func(name string) (runner.Report, bool)
+
+	// created holds the watches Create made in this run that haven't been
+	// saved since (createdMu guards it). Only such a watch can be "not set
+	// up yet" (isNew): a watch the user saved as a whole-frame
+	// pixel_change, or wrote that way in config.yaml, is set up as it is.
+	createdMu sync.Mutex
+	created   map[string]bool
+}
+
+// markCreated notes that Create just made watch name.
+func (s *Server) markCreated(name string) {
+	s.createdMu.Lock()
+	defer s.createdMu.Unlock()
+	if s.created == nil {
+		s.created = map[string]bool{}
+	}
+	s.created[name] = true
+}
+
+// takeCreated reports whether Create made watch name and it hasn't been
+// saved since, and forgets it: a save or a delete ends that.
+func (s *Server) takeCreated(name string) bool {
+	s.createdMu.Lock()
+	defer s.createdMu.Unlock()
+	was := s.created[name]
+	delete(s.created, name)
+	return was
+}
+
+// isNew reports whether w is a watch Create made that is still as Create
+// made it: never saved since, and not changed by hand in config.yaml
+// either (notSetUp).
+func (s *Server) isNew(w config.Watch) bool {
+	s.createdMu.Lock()
+	created := s.created[w.Name]
+	s.createdMu.Unlock()
+	return created && notSetUp(w)
 }
 
 func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *state.Registry, engines ocr.Engines, logf func(string, ...any)) (*Server, error) {
@@ -180,6 +217,7 @@ func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *st
 		"trigLabel":        triggerLabel,
 		"confirmHelp":      confirmHelp,
 		"patternHelp":      patternHelp,
+		"patternHolder":    patternPlaceholder,
 		"redact":           redactSource,
 		"deviceClasses":    func() []string { return config.DeviceClasses },
 		"hasValue":         config.HasValue,
@@ -557,6 +595,10 @@ type liveData struct {
 	// Slow says the watch's polls take longer than its interval, as a
 	// sentence (slowText); "" when they fit.
 	Slow string
+	// NotSetUp: Create made the watch and it hasn't been saved since
+	// (isNew), so the readout doesn't call its readings fires and the
+	// panel leaves out the notes about the box and the alerts.
+	NotSetUp bool
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
@@ -573,6 +615,21 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 	}
 	dv := s.deliveryFor(wc, latest, len(recent) > 0)
 	status := s.statusFor(name, s.isRunning(name))
+	// A watch still as Create made it "fires" on any change in the whole
+	// picture: its readings are shown, but not as fires, and with no
+	// steps towards one.
+	fresh := s.isNew(wc)
+	var progress *progressView
+	if fresh {
+		quiet := make([]state.Sample, len(recent))
+		for i, smp := range recent {
+			smp.Fired, smp.Pending, smp.Need = false, 0, 0
+			quiet[i] = smp
+		}
+		recent = quiet
+	} else {
+		progress = confirmProgress(wc.Trigger, latest, viewReadingFor(wc.Trigger, wc.Engine, latest.Reading, latest.Unsure).Skipped)
+	}
 	s.renderCached(w, r, "live.html", liveData{
 		Name:     name,
 		Engine:   wc.Engine,
@@ -582,13 +639,14 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		Status:   status,
 		Delivery: dv,
 		FiredTag: dv.firedTag,
-		Progress: confirmProgress(wc.Trigger, latest, viewReadingFor(wc.Trigger, wc.Engine, latest.Reading, latest.Unsure).Skipped),
+		Progress: progress,
 		Value:    s.valueFor(wc),
 		Base:     s.base(r),
 		Gate:     s.gateFor(wc),
 		Stale:    s.staleFor(wc),
 		Drift:    s.driftFor(r, name),
 		Slow:     s.slowText(name, status),
+		NotSetUp: fresh,
 	})
 }
 
@@ -1056,6 +1114,9 @@ var fieldAnchors = map[string]string{
 // Anchor is "" for an error that belongs to no single field.
 func (e fieldError) Anchor() string { return fieldAnchors[e.Field] }
 
+// wholeFrame is the region Create gives a new watch: all of the picture.
+var wholeFrame = config.Region{X: 0, Y: 0, W: 1, H: 1}
+
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	src := strings.TrimSpace(r.FormValue("source"))
@@ -1085,7 +1146,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Name:     name,
 		Source:   src,
 		Interval: config.Duration(5 * time.Second),
-		Region:   config.Region{X: 0, Y: 0, W: 1, H: 1},
+		Region:   wholeFrame,
 		Trigger:  config.Trigger{Type: "pixel_change", Threshold: 25, Cooldown: config.Duration(5 * time.Minute)},
 	}
 	s.applyMu.Lock()
@@ -1126,6 +1187,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	// (the web UI's delete drops them itself). Usually no rows: one index
 	// seek.
 	s.dropReadings(name)
+	s.markCreated(name)
 	startReason := ""
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
 		// The watch is already persisted to config.yaml (the redirect below
@@ -1982,8 +2044,12 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 		w.Trigger.Pattern, w.Trigger.Op = "", ""
 	case "ocr_changed":
 		w.Trigger.Pattern, w.Trigger.Op, w.Trigger.Threshold = "", "", 0
-	case "ocr_match", "value":
+	case "ocr_match":
 		w.Trigger.Op, w.Trigger.Threshold = "", 0
+	case "value":
+		// A value watch never fires, so it has no use for a cooldown
+		// either (Create's 5m would otherwise stay in config.yaml).
+		w.Trigger.Op, w.Trigger.Threshold, w.Trigger.Cooldown = "", 0, 0
 	}
 	return w, errs
 }
@@ -2136,6 +2202,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		rejected(updated, []fieldError{friendlyConfigError(err)})
 		return
 	}
+	// The save is in config.yaml: whatever the watch was, it is set up
+	// now, even saved unchanged as Create's whole-frame pixel_change.
+	wasNew := s.takeCreated(name) && notSetUp(base)
 	canonical, ok := s.findWatch(name)
 	if !ok {
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
@@ -2156,6 +2225,14 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 	if readsDifferently(base, canonical) {
 		s.reg.DropSamples(name)
 	}
+	// The first save that gives a new watch its own trigger type starts
+	// it fresh: what it read until now was Create's whole-frame
+	// pixel_change ("96.6% changed"), which would otherwise open its
+	// history.csv. A watch saved before, or written by hand, keeps its
+	// readings whatever it was.
+	if wasNew && base.Trigger.Type != canonical.Trigger.Type {
+		s.dropReadings(name)
+	}
 	restartErr := s.sup.Start(s.RunCtx, canonical)
 	// A delivery failure was about the URLs the watch had; new ones haven't
 	// been tried, so "alerts failing" would now be a claim about the wrong
@@ -2173,7 +2250,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		// even though config.yaml now holds the new config — s.isRunning
 		// will correctly read false and the dashboard/detail page will show
 		// it stopped, not a stale healthy LED. Say so explicitly here too.
-		s.logf("ERROR: save %s: saved, but restart failed: %v — the watch is now stopped", name, err)
+		s.logf("ERROR: save %s: saved, but restart failed: %v; the watch is now stopped", name, err)
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
 			Title:     "Saved, but the watch didn't restart",
 			Message:   "The new settings are in " + s.configFile() + ", but " + name + " is stopped until you fix this and save again.",
@@ -2297,6 +2374,7 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	s.sup.Stop(name)
 	s.reg.Drop(name)
 	s.sup.Drift.Forget(name)
+	s.takeCreated(name)
 	// The dialog said the reading history is discarded: after Stop (which
 	// waits for the run to end, so nothing records under the name now)
 	// its rows go, or a watch created later under the same name would

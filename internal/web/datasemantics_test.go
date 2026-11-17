@@ -178,13 +178,13 @@ func TestUnreadableSevenSegReadings(t *testing.T) {
 	_, index := get(t, h, "/")
 	row := index[strings.Index(index, `data-label="Last reading"`):]
 	q := `<span class="digit-unknown" title="Digit not read">?</span><span class="sr-only"> (no digits read)</span>`
-	if !strings.Contains(row, "led-unsure") || strings.Contains(row, "led-green") || !strings.Contains(row, `<span class="mono">`+q+`</span> <span class="reading-sub" aria-hidden="true" title="The seven-segment decoder couldn't read any digit.`) || !strings.Contains(row, ">no digits read</span>") {
+	if !strings.Contains(row, "led-unsure") || strings.Contains(row, "led-green") || !strings.Contains(row, `<span class="mono">`+q+`</span> <span class="reading-sub" aria-hidden="true" title="The seven-segment decoder couldn't read any digit. Expected while the display is dark or covered; otherwise tighten the region or adjust Binarize.">`) || !strings.Contains(row, ">no digits read</span>") {
 		t.Errorf("an all-? reading should show the ?, say no digits were read, with a half-lit LED; row:\n%s", row)
 	}
 	_, live := get(t, h, "/watch/printer/live")
 	if !strings.Contains(live, "led-unsure") || strings.Contains(live, "led-green") ||
 		!strings.Contains(live, `<strong class="readout-value mono">`+q+`</strong>`) ||
-		!strings.Contains(live, `class="readout-hint">The seven-segment decoder couldn't read any digit.`) ||
+		!strings.Contains(live, `class="readout-hint">The seven-segment decoder couldn't read any digit. That is expected while the display is dark or covered; otherwise tighten the region around the digits or adjust Binarize.</p>`) ||
 		!strings.Contains(live, `<figcaption title="? (no digits read)"><span class="cap-body"><span class="cap-text">`+q+`</span></span></figcaption>`) {
 		t.Errorf("live readout should show an unreadable reading and say what to do; body:\n%s", live)
 	}

@@ -33,10 +33,14 @@ import (
 // retryDelays is the wait before each new try: 10 s after the first
 // failure, then 20 s, then every 30 s up to two and a half minutes after
 // the alert, so a service that is back by then gets it within 30 s; then
-// 1 min, 2 min, 5 min, and every 5 min from there.
+// once a minute from there (the last entry repeats). A minute is the
+// most an alert waits after its service is back: a router or ntfy
+// restart of 5 to 10 minutes must not outlast a condition that still
+// holds for a few minutes after it. That is one request a minute per
+// waiting alert and URL, and a watch keeps at most three alerts.
 var retryDelays = []time.Duration{
 	10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second,
-	time.Minute, 2 * time.Minute, 5 * time.Minute,
+	time.Minute,
 }
 
 // retryDelay is the wait after the n-th failed try (n >= 1).

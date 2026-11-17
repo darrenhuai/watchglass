@@ -662,10 +662,72 @@ func TestTickWithoutRunTriesOnce(t *testing.T) {
 	}
 }
 
+// The alert service is down for 10 minutes and the alert is raised part
+// way through. The condition still holds for 3 minutes after the service
+// is back: the alert goes out once, within a minute of the service
+// coming back, whenever in the outage it was raised. (With waits that
+// grew to 5 minutes, an alert raised 3 minutes into the outage had its
+// next try 3.5 minutes after the service was back, and was dropped when
+// the condition cleared at 3.)
+func TestAlertRaisedDuringATenMinuteOutageGoesOutWhenBack(t *testing.T) {
+	for raisedIn := time.Duration(0); raisedIn < 10*time.Minute; raisedIn += time.Minute {
+		t.Run("raised "+raisedIn.String()+" into the outage", func(t *testing.T) {
+			sk := newSink(t)
+			sk.close()
+			g := startRetryRig(t, retryWatch(sk.url()), mustShoutrrr(t, sk.url()))
+			g.disp.show("GO")
+			back := g.clock.Now().Add(10*time.Minute - raisedIn)
+			clears := back.Add(3 * time.Minute)
+			d := g.next()
+			for d.NextTry.Before(back) {
+				if d.OK || d.Retrying == "" {
+					t.Fatalf("during the outage: %+v, want retrying", d)
+				}
+				g.clock.Add(d.NextTry.Sub(g.clock.Now()))
+				d = g.next()
+			}
+			if d.OK || d.Retrying == "" {
+				t.Fatalf("at the end of the outage: %+v, want still retrying", d)
+			}
+			if late := d.NextTry.Sub(back); late > time.Minute {
+				t.Errorf("the first try after the service is back is %v later, want at most 1 min", late)
+			}
+			if !d.NextTry.Before(clears) {
+				t.Fatalf("the first try after the service is back is %v after it, when the condition has cleared", d.NextTry.Sub(back))
+			}
+			sk.reopen(t)
+			g.clock.Add(d.NextTry.Sub(g.clock.Now()))
+			if d = g.next(); !d.OK {
+				t.Fatalf("after the service came back: %+v, want delivered", d)
+			}
+			g.clock.Add(clears.Sub(g.clock.Now()))
+			g.disp.show("idle")
+			g.read("idle")
+			g.clock.Add(10 * time.Minute)
+			g.quiet(100 * time.Millisecond)
+			if sk.taken.Load() != 1 {
+				t.Errorf("sink took %d, want exactly 1", sk.taken.Load())
+			}
+		})
+	}
+}
+
+// Whenever a service comes back, the next try is at most a minute later.
+func TestRetryNeverWaitsMoreThanAMinute(t *testing.T) {
+	var sum time.Duration
+	for n := 1; sum < 24*time.Hour; n++ {
+		d := retryDelay(n)
+		if d > time.Minute {
+			t.Fatalf("retryDelay(%d) = %v, %v after the alert; want at most 1 min", n, d, sum)
+		}
+		sum += d
+	}
+}
+
 // The schedule gets an alert out within 30 s of the service coming back,
 // for any outage that ends in the first two and a half minutes after the
 // alert (the acceptance's "back within 30 s", for the outages round 6
-// measured), and settles at every 5 min after that.
+// measured), and settles at once a minute after that.
 func TestRetryScheduleIsWithin30sEarlyOn(t *testing.T) {
 	var at []time.Duration // when each try happens, after the first
 	var sum time.Duration
@@ -684,7 +746,7 @@ func TestRetryScheduleIsWithin30sEarlyOn(t *testing.T) {
 		}
 	}
 	for n, want := range map[int]time.Duration{1: 10 * time.Second, 2: 20 * time.Second, 3: 30 * time.Second, 6: 30 * time.Second,
-		7: time.Minute, 8: 2 * time.Minute, 9: 5 * time.Minute, 10: 5 * time.Minute, 500: 5 * time.Minute} {
+		7: time.Minute, 8: time.Minute, 9: time.Minute, 10: time.Minute, 500: time.Minute} {
 		if got := retryDelay(n); got != want {
 			t.Errorf("retryDelay(%d) = %v, want %v", n, got, want)
 		}

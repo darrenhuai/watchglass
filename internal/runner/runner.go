@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -130,6 +133,9 @@ type Runner struct {
 	// on the poll goroutine; keep it fast.
 	OnSlow func(msg string)
 	slow   slowPolls
+	// failLog keeps a watch that can't poll (a camera switched off for
+	// the night) from logging a line every poll.
+	failLog failLog
 
 	// resendTaken is the notify URLs (by urlKey) that took the last
 	// fire's alert before the restart, when the rest hadn't and the
@@ -301,7 +307,11 @@ func (r *Runner) Run(ctx context.Context) {
 				r.endTick()
 			}
 		case err != nil && ctx.Err() == nil:
-			r.logf("watch %s: %v", r.watch.Name, err)
+			if line, ok := r.failLog.failed(err, r.clock.Now()); ok {
+				r.logf("watch %s: %s", r.watch.Name, line)
+			}
+		case err == nil:
+			r.failLog = failLog{}
 		}
 		changed := r.pollChanged(ev, err, lastReading)
 		lastReading = ev.Reading
@@ -320,6 +330,74 @@ func (r *Runner) Run(ctx context.Context) {
 		case <-timer.C:
 		}
 	}
+}
+
+// fireBody is the body of a fire's alert. It names the watch too: a
+// plain webhook (generic without ?template=json) gets only the body, and
+// "pattern matched: PRINT COMPLETE" alone doesn't say which printer. A
+// numeric watch's reason already has the number ("value 64 crossed
+// threshold"), so the body adds the threshold and puts the text read in
+// brackets: "flow-temp: value 64 crossed threshold 60 (read 64.0)", not
+// "...threshold: 64.0", which reads as if 64.0 were the threshold.
+func fireBody(w config.Watch, ev trigger.Event) string {
+	if w.Trigger.Type == "numeric" {
+		return fmt.Sprintf("%s: %s %s (read %s)", w.Name, ev.Reason, strconv.FormatFloat(w.Trigger.Threshold, 'f', -1, 64), ev.Reading)
+	}
+	return fmt.Sprintf("%s: %s: %s", w.Name, ev.Reason, ev.Reading)
+}
+
+// failLogEvery is how often a watch whose polls keep failing with the
+// same error says so again.
+const failLogEvery = 10 * time.Minute
+
+// failLog decides which failed polls are logged: the first of a spell of
+// failures, one whose error reads differently from the last one logged,
+// and then one every failLogEvery while it stays the same ("still no
+// frame after 10 min: ..."). A poll that reads ends the spell; the health
+// tracker logs the stream coming back, as before.
+type failLog struct {
+	failing  bool
+	since    time.Time // the spell's first failure
+	text     string    // the error last logged, as errKey has it
+	loggedAt time.Time
+}
+
+// localEnd matches the local end of a connection in a Go network error,
+// "127.0.0.1:57547->" in "read tcp 127.0.0.1:57547->127.0.0.1:9536:
+// wsarecv: An existing connection was forcibly closed by the remote
+// host" ("[::1]:57547->" over IPv6). Its port is a new one on every
+// connection, so a camera that resets each one would otherwise read as a
+// new error every poll.
+var localEnd = regexp.MustCompile(`(\[[0-9A-Za-z:.%_-]*\]|[0-9]{1,3}(\.[0-9]{1,3}){3}):[0-9]+->`)
+
+// errKey is the error text failLog compares: text with the local end of
+// a connection left out (localEnd). The camera's own address stays, so
+// a source moved to another camera still reads as a new error.
+func errKey(text string) string {
+	return localEnd.ReplaceAllString(text, "->")
+}
+
+// failed returns the line to log for a poll that failed with err at now,
+// and false when it is a repeat to leave out.
+func (f *failLog) failed(err error, now time.Time) (string, bool) {
+	text := err.Error()
+	key := errKey(text)
+	switch {
+	case !f.failing:
+		f.failing, f.since = true, now
+	case key != f.text:
+	case now.Sub(f.loggedAt) >= failLogEvery:
+		f.text, f.loggedAt = key, now
+		what := "reading"
+		if strings.HasPrefix(text, "grab: ") {
+			what = "frame"
+		}
+		return fmt.Sprintf("still no %s after %s: %s", what, waitText(now.Sub(f.since).Round(time.Minute)), text), true
+	default:
+		return "", false
+	}
+	f.text, f.loggedAt = key, now
+	return text, true
 }
 
 // Tick performs one poll cycle and returns the trigger event it produced
@@ -434,11 +512,8 @@ func (r *Runner) tick(ctx context.Context) (trigger.Event, error) {
 		}
 	}
 	if ev.Fired {
-		// The body names the watch too: a plain webhook (generic without
-		// ?template=json) gets only the body, and "pattern matched — PRINT
-		// COMPLETE" alone doesn't say which printer.
 		a := alert{ts: at, kind: "fired", title: fmt.Sprintf("watchglass: %s", r.watch.Name),
-			body:  fmt.Sprintf("%s: %s — %s", r.watch.Name, ev.Reason, ev.Reading),
+			body:  fireBody(r.watch, ev),
 			fired: r.eval.State().LastFired, skip: r.resendTaken}
 		r.resendTaken = nil
 		if _, ok := r.notifier.(notify.ImageSender); ok {
