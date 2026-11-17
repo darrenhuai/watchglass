@@ -20,7 +20,11 @@ services:
     # on Linux this line adds it.
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    # Try it with no camera first: uncomment, then open http://127.0.0.1:8080
-    # (the demo keeps its files in /tmp and leaves ./config alone).
+    # Try it with no camera first: uncomment environment: and the demo line,
+    # then open http://127.0.0.1:8080 (the demo keeps its files in /tmp and
+    # leaves ./config alone). The container runs in UTC, so the log,
+    # history.csv and camera-moved alerts show UTC times: uncomment
+    # environment: and the TZ line, with your own zone, to use yours.
     # environment:
     #   - WATCHGLASS_DEMO=1
+    #   - TZ=Europe/Berlin

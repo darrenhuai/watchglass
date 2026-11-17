@@ -1,6 +1,6 @@
 # Generic snapshot camera
 
-Most IP cameras — PoE, Wi-Fi, baby monitors, cheap ONVIF boxes — serve a
+Most IP cameras (PoE, Wi-Fi, baby monitors, cheap ONVIF boxes) serve a
 plain JPEG at a fixed URL on request. That's the easiest source watchglass
 supports: no ffmpeg, no persistent connection, just an HTTP GET once per
 poll. Start here if you're not sure which recipe you need; every other
@@ -13,7 +13,7 @@ recipe in this gallery is a variation on the same `watches:` shape.
   `/Streaming/channels/1/picture` (Hikvision-style).
 - If the camera is ONVIF-compliant, its `GetSnapshotUri` call (or any free
   ONVIF device-manager tool) will hand you the exact URL. watchglass doesn't
-  speak ONVIF itself and has no camera-discovery feature — you find the URL
+  speak ONVIF itself and has no camera-discovery feature: you find the URL
   once, then paste it into `source:`.
 - The [camera URL cookbook](camera-urls.md) has the snapshot URL for the
   common brands.
@@ -26,7 +26,7 @@ recipe in this gallery is a variation on the same `watches:` shape.
 
 ```yaml
 watches:
-  # A status light (LED, indicator lamp) — no OCR needed, just watch for
+  # A status light (LED, indicator lamp): no OCR needed, just watch for
   # the pixels in that spot to change.
   - name: workshop-status-light
     source: http://192.168.1.42/snapshot.jpg
@@ -39,7 +39,7 @@ watches:
     notify:
       - ntfy://ntfy.sh/<TOPIC>
 
-  # The same camera also has a small text readout in frame — OCR it
+  # The same camera also has a small text readout in frame. OCR it
   # instead, and fire whenever the text settles on something new.
   - name: workshop-readout
     source: http://192.168.1.42/snapshot.jpg
@@ -62,8 +62,8 @@ Open the watch in the web UI, drag a rectangle over the exact part of the
 frame you care about, and hit **Test this region**. That single button is
 the whole tuning workflow: it shows you the cropped, preprocessed image
 next to what the OCR engine actually read, so you can adjust the region and
-the `preprocess` sliders — grayscale, invert, Binarize (the `threshold`
-field), upscale — against a live result instead of guessing. Keep the region as tight as you can — less
+the `preprocess` sliders (grayscale, invert, Binarize for the `threshold`
+field, upscale) against a live result instead of guessing. Keep the region as tight as you can: less
 background means less noise for both `pixel_change` and OCR triggers.
 
 `pixel_change` doesn't care what's in the frame; it's the fastest way to
