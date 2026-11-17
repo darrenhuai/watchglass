@@ -43,6 +43,9 @@ func (s *Server) haStatus(base string) haView {
 	switch {
 	case state == "connected":
 		v.State, v.Text = "connected", "connected"
+		if err != nil { // a warning, such as another watchglass with a watch of the same name
+			v.Text += ". " + err.Error()
+		}
 	case state == "connecting" && err == nil:
 		v.State, v.Text = "connecting", "connecting…"
 	case state == hass.StateHAOffline:
