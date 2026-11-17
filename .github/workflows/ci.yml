@@ -19,6 +19,8 @@ jobs:
           test -z "$(gofmt -l .)"
       - name: Test
         run: CGO_ENABLED=0 go test ./...
+      - name: Known vulnerabilities (stdlib and modules)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Race (cgo available here)
         run: go test -race ./internal/state ./internal/supervisor ./internal/hass
   test-windows:
@@ -38,6 +40,19 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build image
         run: docker build -t watchglass:ci .
+      # The image's binary is built by the Dockerfile's Go, not the release
+      # workflow's, and the add-on and the demo run it: scan it too.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go and known vulnerabilities in the image's binary
+        run: |
+          set -euo pipefail
+          id="$(docker create watchglass:ci)"
+          docker cp "$id:/usr/local/bin/watchglass" "$RUNNER_TEMP/watchglass-image"
+          docker rm "$id" > /dev/null
+          go version "$RUNNER_TEMP/watchglass-image"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode binary "$RUNNER_TEMP/watchglass-image"
       - name: Smoke test container
         run: |
           set -euo pipefail
