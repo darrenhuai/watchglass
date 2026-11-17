@@ -15,6 +15,11 @@ type haView struct {
 	Show bool
 	// State is "connected", "connecting" or "down".
 	State string
+	// Warn: connected, but a watch name is shared with another watchglass
+	// on the same broker (hass.NameClash), so Home Assistant shows the two
+	// as one device. The LED is amber rather than green, and the warning
+	// in Text full strength, so it isn't read as all well.
+	Warn bool
 	// Text follows "Home Assistant: ".
 	Text string
 	// Title is the tooltip: the broker, and the raw error when down.
@@ -45,6 +50,8 @@ func (s *Server) haStatus(base string) haView {
 		v.State, v.Text = "connected", "connected"
 		if err != nil { // a warning, such as another watchglass with a watch of the same name
 			v.Text += ". " + err.Error()
+			var clash *hass.NameClash
+			v.Warn = errors.As(err, &clash)
 		}
 	case state == "connecting" && err == nil:
 		v.State, v.Text = "connecting", "connecting…"

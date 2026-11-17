@@ -1713,8 +1713,11 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 		}
 		res.Read = true
 		unsure := ocr.HasUnsureDigit(res.Text, res.Words)
-		res.Reading = viewReadingFor(trig, res.Engine, res.Text, unsure)
+		res.Reading = viewTestReading(trig, res.Engine, res.Text, res.Words)
 		res.Verdict = verdictFor(trig, res.Engine, res.Text, unsure, trigErrs)
+		if res.Verdict != nil && res.Reading.PointsOnly() {
+			res.Verdict.Detail = pointDetail(res.Verdict.Detail)
+		}
 	}
 	// A gated watch reads its gate from the same frame (gate.go); a closed
 	// gate is a skip whatever the value box says.

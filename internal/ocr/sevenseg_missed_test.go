@@ -82,6 +82,13 @@ func TestSevenSegMissedPointsAndDigits(t *testing.T) {
 		// 7 at 11, where the other level read '?'.
 		{"tfa-28-f062.png", "22.0", []string{"22.6"}, false},
 		{"tfa-32-f085.png", "22.0", []string{"22.7"}, false},
+		// Drawn displays shrunk until the point ran into the foot of the
+		// digit before it: the point kept the two digits apart and went
+		// with the first of them, which left a number with no point.
+		{"drawn-9.99-s36.png", "9.99", []string{"999"}, false},
+		{"drawn-0.5-s36.png", "0.5", []string{"05"}, false},
+		{"drawn-neg0.5-s36.png", "-0.5", []string{"-05"}, false},
+		{"drawn-neg9.9-s28.png", "-9.9", []string{"-99"}, false},
 	} {
 		f, err := os.Open("testdata/missed/" + c.file)
 		if err != nil {
@@ -156,18 +163,23 @@ func TestSevenSegMissedPointsRules(t *testing.T) {
 		r    reading
 		w    int
 		want string
+		// joined: where clusterBars kept two digits apart through a
+		// point run into the first one's foot.
+		joined []int
 	}{
-		{"small tenths after a full digit", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('0', 52, 18, 62, 40)}}, 70, "22?0"},
-		{"small tenths after a point", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('.', 46, 36, 49, 40), d('0', 52, 18, 62, 40)}}, 70, "22.0"},
-		{"a clock's small seconds", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 18, 62, 40)}}, 70, "1:23"},
-		{"even digits", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('3', 50, 0, 70, 40)}}, 80, "123"},
-		{"last digit apart", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 120, "200?2"},
-		{"last digit apart on the box's edge", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 105, "2002"},
-		{"last digit apart on a clock", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 0, 72, 40), d('4', 87, 0, 107, 40)}}, 120, "1:234"},
+		{"small tenths after a full digit", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('0', 52, 18, 62, 40)}}, 70, "22?0", nil},
+		{"small tenths after a point", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('.', 46, 36, 49, 40), d('0', 52, 18, 62, 40)}}, 70, "22.0", nil},
+		{"a clock's small seconds", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 18, 62, 40)}}, 70, "1:23", nil},
+		{"even digits", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('3', 50, 0, 70, 40)}}, 80, "123", nil},
+		{"last digit apart", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 120, "200?2", nil},
+		{"last digit apart on the box's edge", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 105, "2002", nil},
+		{"last digit apart on a clock", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 0, 72, 40), d('4', 87, 0, 107, 40)}}, 120, "1:234", nil},
+		{"a point run into a digit's foot", reading{glyphs: []glyph{d('9', 0, 0, 23, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9?99", []int{25}},
+		{"a point run into a digit's foot, found", reading{glyphs: []glyph{d('9', 0, 0, 20, 40), d('.', 21, 36, 24, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9.99", []int{25}},
 	} {
 		r := c.r
 		r.glyphs = append([]glyph(nil), r.glyphs...)
-		missedPoints(&r, 4, c.w)
+		missedPoints(&r, 4, c.w, c.joined)
 		if got := text(r); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}

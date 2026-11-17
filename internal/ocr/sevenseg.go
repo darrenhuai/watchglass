@@ -1712,7 +1712,7 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if len(bars) == 0 {
 		return reading{}
 	}
-	clustered, apart := clusterBars(m, bars, points, inkTop, inkH)
+	clustered, apart, joined := clusterBars(m, bars, points, inkTop, inkH)
 	clusters := splitPairs(m, clustered)
 	clusters, units := splitStacked(m, clusters, bars, inkH, wk)
 	clusters, points = attachDots(m, clusters, points, apart, leaning)
@@ -1792,7 +1792,7 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if m.letters {
 		footOfL(&r, stroke)
 	}
-	missedPoints(&r, stroke, m.w)
+	missedPoints(&r, stroke, m.w, joined)
 	endsAfterPoint(&r, marks, points, rowH)
 	return r
 }
@@ -2259,8 +2259,11 @@ func leanPair(up, down blob) bool {
 //
 // A decimal point between them keeps them apart too (pointApart), and the
 // points that did are returned (apart): attachDots leaves them out of the
-// glyph whose columns they fall in.
-func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []blob) {
+// glyph whose columns they fall in. A point run into the foot of the
+// digit before it stays in that digit's ink, so the column where the next
+// digit starts is returned instead (joined): the display has a point
+// there that no glyph shows, which missedPoints marks.
+func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []blob, joined []int) {
 	sort.Slice(bars, func(i, j int) bool { return bars[i].x0 < bars[j].x0 })
 	join := max(1, int(math.Round(barJoinFrac*float64(inkH))))
 	side := sideBySideFrac * float64(inkH)
@@ -2376,6 +2379,8 @@ func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []bl
 				sliver = false
 				if p != (blob{}) {
 					apart = append(apart, p)
+				} else {
+					joined = append(joined, b.x0)
 				}
 			}
 		}
@@ -2387,7 +2392,7 @@ func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []bl
 			last = append(last[:0], b)
 		}
 	}
-	return clusters, apart
+	return clusters, apart, joined
 }
 
 // attachDots folds a "dot" inside a glyph's own columns back into that
