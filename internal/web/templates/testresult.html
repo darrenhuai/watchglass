@@ -68,6 +68,7 @@
        advice about tightening the region. */}}
   {{if .GateClosed}}
   {{else if .Reading.Matched}}<p class="test-note">{{matchedNote}}</p>
+  {{else if .Reading.PointsOnly}}<p class="test-note"><span class="digit-unknown" aria-hidden="true">?</span><span class="sr-only">A question mark</span> marks where the display must have a decimal point that the seven-segment decoder didn't see (its chip shows the point). Tighten the region around the digits or adjust Binarize.</p>
   {{else if .Reading.Partial}}<p class="test-note"><span class="digit-unknown" aria-hidden="true">?</span><span class="sr-only">A question mark</span> marks a digit the seven-segment decoder couldn't read, or read below {{unsureDigit}}% confidence when it could be another digit (its chip shows the digit it saw). Tighten the region around the digits or adjust Binarize.</p>
   {{else if .Reading.Unreadable}}<p class="test-note">The seven-segment decoder couldn't make a digit of anything here. Tighten the region around the digits or adjust Binarize.</p>{{end}}
   {{/* Digits this small can read a wrong number, not only a '?', however

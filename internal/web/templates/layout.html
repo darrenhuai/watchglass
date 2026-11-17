@@ -32,7 +32,7 @@
      has an mqtt: block. topbar.js re-fetches it (GET /ha-status) so a
      broker going away or coming back shows without a reload. Words carry
      the state; the LED only repeats it. */}}
-{{define "haStatus"}}{{if .Show}}<p id="ha-status" class="ha-status is-{{.State}}" role="status" data-src="{{u .Base "/ha-status"}}" title="{{.Title}}"><span class="led {{if eq .State "connected"}}led-green{{else if eq .State "connecting"}}led-off{{else}}led-error{{end}}" aria-hidden="true"></span><span class="ha-status-text"><span class="ha-status-name">Home Assistant:</span> {{.Text}}</span></p>{{end}}{{end}}
+{{define "haStatus"}}{{if .Show}}<p id="ha-status" class="ha-status is-{{.State}}{{if .Warn}} is-warn{{end}}" role="status" data-src="{{u .Base "/ha-status"}}" title="{{.Title}}"><span class="led {{if .Warn}}led-amber{{else if eq .State "connected"}}led-green{{else if eq .State "connecting"}}led-off{{else}}led-error{{end}}" aria-hidden="true"></span><span class="ha-status-text"><span class="ha-status-name">Home Assistant:</span> {{.Text}}</span></p>{{end}}{{end}}
 
 {{define "foot"}}
 </main>
@@ -62,10 +62,11 @@
 
 {{/* A reading's text (a readingView from the "reading" func). The decoder's
      undecoded digits stay in place as a faint, underlined "?" so the shape
-     of the number survives; screen readers hear that some weren't read.
+     of the number survives; screen readers hear that some weren't read, or,
+     on Test, that a decimal point wasn't seen (PointsOnly).
      An unreadable reading ("?") is shown the same way: a watch may act on
      it, so it is never hidden behind words. Callers that have room say "no
      digits read" beside it (aria-hidden, as the sr-only text here says it).
      Callers render .Placeholder instead when it is set. No whitespace: the
      text sits inline in exact markup. */}}
-{{define "readingText"}}{{range .Runs}}{{if .Unknown}}<span class="digit-unknown" title="Digit not read">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}{{if .Partial}}<span class="sr-only"> (some digits not read)</span>{{else if .Unreadable}}<span class="sr-only"> (no digits read)</span>{{end}}{{end}}
+{{define "readingText"}}{{if .Held}}<span title="{{.HeldNote}}">{{end}}{{range .Runs}}{{if .Unknown}}<span class="digit-unknown" title="{{if .Point}}Decimal point not seen{{else}}Digit not read{{end}}">{{.Text}}</span>{{else}}{{.Text}}{{end}}{{end}}{{if .Held}}</span>{{end}}{{if .Partial}}<span class="sr-only"> ({{if .PointsOnly}}decimal point not seen{{else}}some digits not read{{end}})</span>{{else if .Unreadable}}<span class="sr-only"> (no digits read)</span>{{end}}{{end}}

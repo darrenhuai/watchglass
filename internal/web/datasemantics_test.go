@@ -128,10 +128,10 @@ func TestViewReading(t *testing.T) {
 		{"sevenseg", "23.5", readingView{Runs: []readingRun{{Text: "23.5"}}}},
 		// No digit read: still shown, as a watch may act on it ("?" is how
 		// the washer recipe's End screen reads).
-		{"sevenseg", "?", readingView{Unreadable: true, Runs: []readingRun{{"?", true}}}},
-		{"sevenseg", "?.?", readingView{Unreadable: true, Runs: []readingRun{{"?", true}, {".", false}, {"?", true}}}},
-		{"sevenseg", "?4?", readingView{Partial: true, Runs: []readingRun{{"?", true}, {"4", false}, {"?", true}}}},
-		{"sevenseg", "1??.5", readingView{Partial: true, Runs: []readingRun{{"1", false}, {"??", true}, {".5", false}}}},
+		{"sevenseg", "?", readingView{Unreadable: true, Runs: []readingRun{{"?", true, false}}}},
+		{"sevenseg", "?.?", readingView{Unreadable: true, Runs: []readingRun{{"?", true, false}, {".", false, false}, {"?", true, false}}}},
+		{"sevenseg", "?4?", readingView{Partial: true, Runs: []readingRun{{"?", true, false}, {"4", false, false}, {"?", true, false}}}},
+		{"sevenseg", "1??.5", readingView{Partial: true, Runs: []readingRun{{"1", false, false}, {"??", true, false}, {".5", false, false}}}},
 		{"", "Ready?", readingView{Runs: []readingRun{{Text: "Ready?"}}}},
 		{"rapidocr", "?", readingView{Runs: []readingRun{{Text: "?"}}}},
 		{"rapidocr", "", readingView{Placeholder: "Nothing read"}},

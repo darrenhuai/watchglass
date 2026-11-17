@@ -19,6 +19,7 @@ number, or one without its point.
 | seiko-21.1-s22bl.png, seiko-21.6-s22bl.png | The Seiko thermometer painted to 21.1 and 21.6 as above, shrunk to 22% with bilinear resampling (digits about 25 px tall) and saved as JPEG. They read 21 and 26. | As seiko-21.0-s33.png. |
 | odo-32-f041.png, odo-28-f103.png, odo-28-f110.png | The odometer's 105616 as above: on the first the 16 is paler than the rest by 35 grey levels; on the others the last 6 runs into the window's rim at the box's edge. They read 1056, 105618 and 105618. | As odo-28-f005.png. |
 | tfa-28-f062.png, tfa-32-f085.png | The alarm clock's 22.0 as above, its small 0 blurred into the °C over it. They read 22.6 and 22.7. | As tfa-28-f014.png. |
+| drawn-9.99-s36.png, drawn-0.5-s36.png, drawn-neg0.5-s36.png, drawn-neg9.9-s28.png | Drawn red LED displays showing 9.99 (upright, digits all one size), 0.5 (its first cell dark), -0.5 and -9.9 (slanted, smaller tenths; the 0.5s blurred a little), shrunk to 36%, or 28% for -9.9 (digits 17-22 px tall), with bilinear resampling and saved as JPEG quality 45. The point runs into the foot of the digit before it. They read 999, 05, -05 and -99. | Drawn for these tests (Pillow); no photo. |
 | obis-004521.8.png, temp-11.0.png | Drawn meter and thermometer displays (Pillow renders with camera noise and JPEG), a point drawn 0.15 of a stroke from the 1 before it. They read 00452? and 1?. | Drawn for these tests; no photo. |
 
 The crops are changes to the originals, and the CC BY-SA ones are shared

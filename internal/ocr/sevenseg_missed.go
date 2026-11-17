@@ -37,12 +37,17 @@ import (
 //     left); a digit on the crop's right edge may be one the box cut, whose
 //     edge says nothing. Not on a clock: a row with a colon has no point to
 //     lose, and a slanted or rotated one spaces its digits unevenly.
+//   - a point run into the foot of the first digit, which kept the two apart
+//     (clusterBars and pointApart, joined holds the column where the second
+//     one starts): its ink went with the first digit, so no glyph shows it.
+//     On a small, rough JPEG it took the '?' the two read as one cell before
+//     and left a number with no point (9.99 read 999, 0.5 read 05).
 //
 // withMissedPoint puts the point itself in instead when another threshold
 // saw it there. stroke is the bitmap's (decodeBitmap), w its width. Sizes
 // are judged on the numerals themselves, not on the row's ink, which a mark
 // over a digit can stretch.
-func missedPoints(r *reading, stroke, w int) {
+func missedPoints(r *reading, stroke, w int, joined []int) {
 	// The full-size digits: as tall as the row's numerals, by their median
 	// (a mark over one of them, a scale's g, can raise the row's ink), with
 	// their tops level with the median top.
@@ -91,7 +96,8 @@ func missedPoints(r *reading, stroke, w int) {
 			float64(b.ink.Dy()) < smallDigitFrac*float64(a.ink.Dy()) && lift <= max(1, stroke/2) && -lift <= max(2, stroke)
 		apart := !colon && i+1 == last && len(pitches) > 0 && full(a) && full(b) && b.ink.Max.X < w &&
 			b.ink.Max.X-a.ink.Max.X >= median(pitches)+dot
-		if !smaller && !apart {
+		ranInto := slices.ContainsFunc(joined, func(x int) bool { return a.x < float64(x) && float64(x) <= b.x })
+		if !smaller && !apart && !ranInto {
 			continue
 		}
 		x0, x1 := a.x1+1, b.x0-1

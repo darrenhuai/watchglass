@@ -243,7 +243,10 @@ main:focus { outline: none; }
 /* Home Assistant (MQTT) connection, right of the brand, only when
    config.yaml has an mqtt: block. Quiet when connected: dim words and a
    mint LED. Not connected puts the reason in full-strength text next to
-   the red LED, because every HA entity is stale until it is fixed. When
+   the red LED, because every HA entity is stale until it is fixed.
+   Connected with a watch name another watchglass also uses (is-warn)
+   gets an amber LED and full-strength words: it works, but Home
+   Assistant mixes the two watches into one device. When
    it doesn't fit beside the brand (a phone, a long reason) the topbar
    wraps and it takes its own line under the brand, left-aligned, rather
    than squeezing into a ragged right-hand column. */
@@ -260,7 +263,8 @@ main:focus { outline: none; }
 }
 .ha-status .led { align-self: flex-start; margin-top: 0.3em; }
 .ha-status-text { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
-.ha-status.is-down .ha-status-text { color: var(--text); }
+.ha-status.is-down .ha-status-text,
+.ha-status.is-warn .ha-status-text { color: var(--text); }
 .ha-status-name { color: var(--text-dim); }
 
 /* -demo: a full-bleed line under the topbar, content-aligned like it.
@@ -284,7 +288,8 @@ main:focus { outline: none; }
    Restrained signal indicators, always paired with text. Shape is a second
    channel next to hue: running = solid green, fired = solid amber inside a
    ring (amber and mint share a luminance, so hue alone fails for
-   deuteranopes), error = solid red, stopped = solid grey (unlit), no data
+   deuteranopes; in the Home Assistant line the same amber means connected
+   with a warning, which the words beside it give), error = solid red, stopped = solid grey (unlit), no data
    yet = hollow grey ring, running but no digit decoded = half-lit mint
    (a mint ring around a dim core: the watch is fine, the reading isn't). */
 .led {

@@ -1,19 +1,26 @@
 package web
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/ocr"
 	"github.com/darrenhuai/watchglass/internal/trigger"
 )
 
 // readingRun is a stretch of a reading shown one way: Unknown runs are the
-// seven-segment decoder's '?', a digit it saw but couldn't read.
+// seven-segment decoder's '?', a digit it saw but couldn't read, or, with
+// Point, a decimal point it missed: a smaller digit right after a full-size
+// one, or a gap where the point should be, with no point seen there
+// (ocr's missedPoints, whose Word under the '?' is '.'). Only Test knows
+// the Words, so Point is set there only.
 type readingRun struct {
 	Text    string
 	Unknown bool
+	Point   bool
 }
 
 // readingView is a reading prepared for display. A bare '?' next to a
@@ -46,6 +53,15 @@ type readingView struct {
 	// A numeric watch skips it like a '?' reading (Skipped), and the page
 	// says a letter was read rather than that a digit wasn't.
 	Lettered bool
+	// Held, set by viewReadingFor: a seven-segment number the watch holds
+	// back because it has a different number of digits before or after the
+	// point from the number it settled on (220 after 22.0; the trigger's
+	// offShape), until it has been read 2 x confirm - 1 times in a row. The
+	// runner marks it unsure (trigger.Event.Unsure) though it has no '?'.
+	// Skipped is set too, so it gets the half-lit LED and never counts in
+	// "1 of 3 readings in a row"; HeldNote says why in words.
+	Held     bool
+	HeldNote string
 }
 
 // matchedNote is what Test and Live say under a '?' reading the watch's
@@ -62,6 +78,14 @@ const (
 	letterSkippedNote = "A letter was read, so this is a code or a word, not a number. The watch skips this reading and keeps its last state."
 )
 
+// heldNote is what Live says under a number the watch holds back for its
+// form (readingView.Held), and the number's hover text: confirm is the
+// watch's, and the hold lasts 2 x confirm - 1 readings in a row, the
+// window Value is the middle of.
+func heldNote(confirm int) string {
+	return fmt.Sprintf("This number has a different number of digits before or after the point from the number the watch settled on, which is how a lost point or digit looks (22.0 read as 220). The watch holds it back until it has been read %d times in a row.", 2*max(confirm, 1)-1)
+}
+
 // viewReadingFor is viewReading for a watch with trigger trig: it also
 // says what the running watch does with a '?', blank or lettered reading
 // (Skipped, Matched, Lettered), judged by trigger.CheckRead as the runner
@@ -70,6 +94,13 @@ const (
 func viewReadingFor(trig config.Trigger, engine, reading string, unsure bool) readingView {
 	v := viewReading(engine, reading)
 	v.Lettered = engine == "sevenseg" && hasLetter(reading)
+	if unsure && engine == "sevenseg" && (trig.Type == "numeric" || trig.Type == "value") &&
+		reading != "" && !strings.Contains(reading, "?") && !v.Lettered {
+		// Unsure with no '?' in it: the decoder read every digit, and the
+		// watch held the number back for its form (trigger.ObserveRead).
+		v.Skipped, v.Held, v.HeldNote = true, true, heldNote(trig.Confirm)
+		return v
+	}
 	if !v.Partial && !v.Unreadable && reading != "" && !v.Lettered {
 		return v
 	}
@@ -81,6 +112,52 @@ func viewReadingFor(trig config.Trigger, engine, reading string, unsure bool) re
 	// Matched is about a '?' the pattern catches; a letter the pattern
 	// matches (E4) is plain text and needs no note.
 	v.Matched = strings.Contains(reading, "?") && trig.Type == "ocr_match" && cond.Met
+	return v
+}
+
+// PointsOnly reports whether every '?' of the reading is a decimal point
+// the decoder missed (readingRun.Point), so the page says a point wasn't
+// seen rather than that digits weren't read. Only Test knows the Words,
+// so it is false everywhere else.
+func (v readingView) PointsOnly() bool {
+	points := false
+	for _, r := range v.Runs {
+		if r.Unknown && !r.Point {
+			return false
+		}
+		points = points || r.Point
+	}
+	return points
+}
+
+// pointDetail is Test's verdict detail for a reading whose every '?' is a
+// decimal point the decoder missed (readingView.PointsOnly): the trigger
+// judges the text alone (trigger.CheckRead), where a '?' is a digit it
+// wasn't sure of.
+func pointDetail(detail string) string {
+	return strings.NewReplacer("A digit wasn't read for sure", "The decimal point wasn't seen",
+		"a digit wasn't read for sure", "the decimal point wasn't seen").Replace(detail)
+}
+
+// viewTestReading is viewReadingFor for Test this region, which has the
+// decoder's Words too: a '?' whose Word is '.' is a decimal point the
+// decoder missed, not a digit (readingRun.Point), and is told as one.
+func viewTestReading(trig config.Trigger, engine, reading string, words []ocr.Word) readingView {
+	v := viewReadingFor(trig, engine, reading, ocr.HasUnsureDigit(reading, words))
+	if len(words) != len(reading) || !strings.Contains(reading, "?") || engine != "sevenseg" {
+		return v
+	}
+	var runs []readingRun
+	for i := 0; i < len(reading); i++ {
+		r := readingRun{Text: reading[i : i+1], Unknown: reading[i] == '?'}
+		r.Point = r.Unknown && words[i].Text == "."
+		if n := len(runs); n > 0 && runs[n-1].Unknown == r.Unknown && runs[n-1].Point == r.Point {
+			runs[n-1].Text += r.Text
+			continue
+		}
+		runs = append(runs, r)
+	}
+	v.Runs = runs
 	return v
 }
 
