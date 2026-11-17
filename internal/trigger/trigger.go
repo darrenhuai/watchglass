@@ -62,6 +62,11 @@ type Event struct {
 	// set on a numeric or value watch's number held back for its form
 	// (offShape), which the watch skips the same way.
 	Unsure bool
+	// Points is set by the runner, not by ObserveRead: the '?' in Reading
+	// that stand where the seven-segment decoder missed a decimal point,
+	// as ocr.MissedPoints gives them. The pages title those as a point not
+	// seen. "" when there is none.
+	Points string
 	// Held is set when a counter's Value was held back (counter.go): it
 	// went down, or rose more than the rise limit allows. HasValue and
 	// HasSettled are false then, so nothing publishes it.

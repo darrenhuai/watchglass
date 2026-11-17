@@ -90,6 +90,28 @@ func HasUnsureDigit(text string, words []Word) bool {
 	return false
 }
 
+// MissedPoints marks the '?' in text, as RecognizeWords returned it with
+// words, that stand where the decoder missed a decimal point (its Word is
+// "."): a string as long as text with '.' at each of them and ' '
+// elsewhere, or "" when there is none. The pages title those as a point
+// not seen rather than a digit not read.
+func MissedPoints(text string, words []Word) string {
+	if len(words) != len(text) {
+		return ""
+	}
+	mask := []byte(strings.Repeat(" ", len(text)))
+	found := false
+	for i, w := range words {
+		if text[i] == '?' && w.Text == "." {
+			mask[i], found = '.', true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return string(mask)
+}
+
 // unsure reports whether the glyph is a digit or letter read below
 // UnsureDigit that may be another glyph (alt), which the text gives as
 // '?'. The same line for both: a 6 whose top bar is half lit may be a b,

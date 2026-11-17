@@ -559,18 +559,22 @@ func (r *Runner) read(ctx context.Context, img image.Image) (ev trigger.Event, c
 	var (
 		text   string
 		unsure bool
+		points string
 	)
 	if d, ok := r.engine.(ocr.DetailedEngine); ok && r.watch.Engine == "sevenseg" {
 		var words []ocr.Word
 		text, words, err = d.RecognizeWords(ctx, prepped)
 		unsure = ocr.HasUnsureDigit(text, words)
+		points = ocr.MissedPoints(text, words)
 	} else {
 		text, err = r.engine.Recognize(ctx, prepped)
 	}
 	if err != nil {
 		return trigger.Event{}, crop, false, err
 	}
-	return r.eval.ObserveRead(text, unsure), crop, false, nil
+	ev = r.eval.ObserveRead(text, unsure)
+	ev.Points = points
+	return ev, crop, false, nil
 }
 
 // raise sends an alert, or says why it isn't sent. Under Run it only queues

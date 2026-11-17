@@ -169,7 +169,7 @@ func TestTestTitlesAMissedPoint(t *testing.T) {
 		}
 	}
 
-	// Without the Words (Live, the dashboard) a '?' is a digit not read.
+	// Without the Words or the sample's Points a '?' is a digit not read.
 	var buf bytes.Buffer
 	if err := s.tmpl.ExecuteTemplate(&buf, "readingText", viewReading("sevenseg", "22?0")); err != nil {
 		t.Fatal(err)

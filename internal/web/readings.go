@@ -15,8 +15,8 @@ import (
 // seven-segment decoder's '?', a digit it saw but couldn't read, or, with
 // Point, a decimal point it missed: a smaller digit right after a full-size
 // one, or a gap where the point should be, with no point seen there
-// (ocr's missedPoints, whose Word under the '?' is '.'). Only Test knows
-// the Words, so Point is set there only.
+// (ocr's missedPoints, whose Word under the '?' is '.'; ocr.MissedPoints,
+// kept in state.Sample.Points for Live and the dashboard).
 type readingRun struct {
 	Text    string
 	Unknown bool
@@ -70,10 +70,12 @@ type readingView struct {
 const matchedNote = "The pattern matches the ? itself, so the watch acts on this reading. That is expected when the display shows a letter here. If it shows a number, tighten the region around the digits or adjust Binarize."
 
 // skippedNote is the dashboard's hover text on "skipped", a numeric
-// watch's '?' reading; blankSkippedNote the same for a blank reading, and
-// Live's hint on it.
+// watch's '?' reading; pointSkippedNote the same where every '?' is a
+// missed decimal point (readingView.PointsOnly); blankSkippedNote the same
+// for a blank reading, and Live's hint on it.
 const (
 	skippedNote       = "A digit wasn't read for sure, so the watch skips this reading and keeps its last state."
+	pointSkippedNote  = "The decimal point wasn't seen, so the watch skips this reading and keeps its last state."
 	blankSkippedNote  = "Nothing was read, so the watch skips this reading and keeps its last state."
 	letterSkippedNote = "A letter was read, so this is a code or a word, not a number. The watch skips this reading and keeps its last state."
 )
@@ -117,8 +119,7 @@ func viewReadingFor(trig config.Trigger, engine, reading string, unsure bool) re
 
 // PointsOnly reports whether every '?' of the reading is a decimal point
 // the decoder missed (readingRun.Point), so the page says a point wasn't
-// seen rather than that digits weren't read. Only Test knows the Words,
-// so it is false everywhere else.
+// seen rather than that digits weren't read.
 func (v readingView) PointsOnly() bool {
 	points := false
 	for _, r := range v.Runs {
@@ -140,17 +141,25 @@ func pointDetail(detail string) string {
 }
 
 // viewTestReading is viewReadingFor for Test this region, which has the
-// decoder's Words too: a '?' whose Word is '.' is a decimal point the
-// decoder missed, not a digit (readingRun.Point), and is told as one.
+// decoder's Words: a '?' whose Word is '.' is a decimal point the decoder
+// missed, not a digit (readingRun.Point), and is told as one.
 func viewTestReading(trig config.Trigger, engine, reading string, words []ocr.Word) readingView {
-	v := viewReadingFor(trig, engine, reading, ocr.HasUnsureDigit(reading, words))
-	if len(words) != len(reading) || !strings.Contains(reading, "?") || engine != "sevenseg" {
+	return viewSampleReading(trig, engine, reading, ocr.HasUnsureDigit(reading, words), ocr.MissedPoints(reading, words))
+}
+
+// viewSampleReading is viewReadingFor with points, the '?' that stand for
+// a decimal point the decoder missed (ocr.MissedPoints, which the runner
+// keeps in state.Sample.Points), so Live and the dashboard title them as
+// Test does. The pages' "readingFor".
+func viewSampleReading(trig config.Trigger, engine, reading string, unsure bool, points string) readingView {
+	v := viewReadingFor(trig, engine, reading, unsure)
+	if len(points) != len(reading) || !strings.Contains(reading, "?") || engine != "sevenseg" {
 		return v
 	}
 	var runs []readingRun
 	for i := 0; i < len(reading); i++ {
 		r := readingRun{Text: reading[i : i+1], Unknown: reading[i] == '?'}
-		r.Point = r.Unknown && words[i].Text == "."
+		r.Point = r.Unknown && points[i] == '.'
 		if n := len(runs); n > 0 && runs[n-1].Unknown == r.Unknown && runs[n-1].Point == r.Point {
 			runs[n-1].Text += r.Text
 			continue

@@ -29,6 +29,9 @@ type Sample struct {
 	// Unsure: a '?' in Reading is a digit the seven-segment decoder saw
 	// and wasn't sure of, which the watch skips (trigger.Event).
 	Unsure bool
+	// Points: which '?' in Reading are a decimal point the decoder missed
+	// rather than a digit (trigger.Event.Points).
+	Points string
 }
 
 // Health is a watch's most recent stream health verdict, mirrored from
