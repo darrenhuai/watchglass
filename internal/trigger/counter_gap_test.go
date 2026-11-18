@@ -312,6 +312,42 @@ func TestHeldRiseNotCarriedOnAfterALongStop(t *testing.T) {
 	}
 }
 
+// Unreadable polls after a short stop, or after one real reading, are not
+// a stop: the held value read again 20 min later is still the misread,
+// held as it is when nothing broke the run. The meter idle at 4815 and a
+// +100 ghost. Before, a hold last read more than 10 min ago carried
+// nothing on, and the ghost was published.
+func TestHeldRiseOutlastsUnreadablePolls(t *testing.T) {
+	for _, before := range []string{"restart", "real"} {
+		m := newMeterSim(t, 3, 5, 30*time.Second)
+		for i := 0; i < 12; i++ {
+			m.read("004815")
+		}
+		for i := 0; i < 12; i++ {
+			m.read("004915")
+		}
+		if before == "restart" {
+			m.restartHeld(30 * time.Second)
+		} else {
+			m.read("004815")
+		}
+		for i := 0; i < 40; i++ {
+			m.e.CounterPolled()
+			m.read("??????")
+		}
+		for i := 0; i < 10; i++ {
+			m.e.CounterPolled()
+			m.read("004915")
+		}
+		if m.last != 4815 {
+			t.Errorf("%s, then 20 min unreadable: the ghost was published, counter at %v", before, m.last)
+		}
+		if _, ok := m.e.CounterHeld(); !ok {
+			t.Errorf("%s, then 20 min unreadable: the ghost isn't held as too fast", before)
+		}
+	}
+}
+
 // heldMisreadThen is the house setup (30 s, max_rise 5, confirm 3) with
 // the meter climbing at pace (a poll index gives the step), a misread x
 // above it held as too fast for 6 polls (following the meter up, or
@@ -415,6 +451,80 @@ func TestHeldMisreadStillHeldAfterAGap(t *testing.T) {
 						}
 					}
 				}
+			}
+		}
+	}
+}
+
+// A misread that follows the meter up (a ghost +100) is held, then the
+// display can't be read for hours while the meter climbs more than
+// monoBand times max_rise, then the ghost shows again: it is still held,
+// with or without a short restart or one real frame before the dark
+// spell, and the real meter is followed when it shows. Before, a hold last
+// read more than 10 min ago carried on only a reading within monoBand
+// times max_rise of the held value, so the ghost, risen with the meter,
+// was timed as an ordinary climb and published, and the real meter was
+// then held as lower until Accept lower.
+func TestClimbingGhostHeldThroughALongDarkSpell(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		every int // polls per 1 kWh
+		dark  int
+	}{
+		{"1 a poll, dark 20 min", 1, 40},
+		{"6 kW, dark 3.3 h", 20, 400},
+		{"3 kW, dark 5.8 h", 40, 700},
+	} {
+		for _, before := range []string{"none", "restart", "real"} {
+			m := newMeterSim(t, 3, 5, 30*time.Second)
+			v, i := 4800.0, 0
+			step := func() {
+				if i++; i%c.every == 0 {
+					v++
+				}
+			}
+			for k := 0; k < 20; k++ {
+				step()
+				m.read(num0(v))
+			}
+			for k := 0; k < 10; k++ {
+				step()
+				m.read(num0(v + 100))
+			}
+			if _, ok := m.e.CounterHeld(); !ok {
+				t.Fatalf("%s, %s: the +100 ghost isn't held as too fast", c.name, before)
+			}
+			switch before {
+			case "restart":
+				m.restartHeld(30 * time.Second)
+			case "real":
+				step()
+				m.read(num0(v))
+			}
+			for k := 0; k < c.dark; k++ {
+				step()
+				m.e.CounterPolled()
+				m.read("??????")
+			}
+			pub := 0
+			for k := 0; k < 10; k++ {
+				step()
+				m.e.CounterPolled()
+				if ev := m.read(num0(v + 100)); ev.HasValue && ev.Value > v+50 {
+					pub++
+				}
+			}
+			if _, ok := m.e.CounterHeld(); pub > 0 || !ok {
+				t.Errorf("%s, %s: the ghost was published %d times after the dark spell (held %v), counter %v, meter %v", c.name, before, pub, ok, m.last, v)
+				continue
+			}
+			for k := 0; k < 12; k++ {
+				step()
+				m.e.CounterPolled()
+				m.read(num0(v))
+			}
+			if m.last < v-5 || m.last > v {
+				t.Errorf("%s, %s: the real meter isn't followed after the ghost: counter %v, meter %v", c.name, before, m.last, v)
 			}
 		}
 	}

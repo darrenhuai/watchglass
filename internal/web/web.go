@@ -514,7 +514,12 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 		case "retrying":
 			row.AlertsRetrying = dv.Sentence()
 		}
-		row.Moved = s.driftWarning(r, wc.Name)
+		if row.Status.State == "error" {
+			// The error row draws no gate tag to tell the lens for it.
+			row.Moved = s.driftWarning(r, wc.Name)
+		} else {
+			row.Moved = s.listMoved(r, wc, row.Gate, row.Stale)
+		}
 		rows = append(rows, row)
 	}
 	data := indexData{Rows: rows, Form: form, ConfigFile: s.configFile(), Base: s.base(r)}

@@ -235,7 +235,7 @@ func TestCounterHeldRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at, since := time.Unix(1700000600, 0), time.Unix(1700000000, 0)
-	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5}
+	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5, Per: 30 * time.Second, Seen: at.Add(5 * time.Minute)}
 	if err := s.SaveCounterHeld("meter", h); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +269,14 @@ func TestCounterHeldRoundTrip(t *testing.T) {
 	}
 	if c, _, _ := s2.LoadCounter("meter"); c.HasHeld || c.Last != 4915.1 {
 		t.Errorf("a taken accept left the hold: %+v", c)
+	}
+	// A value held as lower (a replaced meter) is kept the same way.
+	low := CounterHeld{Value: 12, At: at, Since: since, Lower: true}
+	if err := s2.SaveCounterHeld("meter", low); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s2.LoadCounter("meter"); !c.HasHeld || c.Held != low {
+		t.Errorf("the lower hold didn't round-trip: %+v", c.Held)
 	}
 }
 

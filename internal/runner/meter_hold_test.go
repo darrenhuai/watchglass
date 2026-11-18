@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -200,6 +201,146 @@ func TestTooFastHoldInterruptedByOneOddFrame(t *testing.T) {
 	}
 }
 
+// A restart, a Save, "Move the box with it" or one real frame, and then a
+// display that can't be read for 10 min or more (a reflective LCD at
+// night), doesn't let the held misread through when it shows again: the
+// held value read again is still the misread, as it is when nothing broke
+// the run. The docs' house setup, the meter idle at 4815.1 and a +100
+// ghost. Before, the hold was only carried on within 10 min of when it was
+// last read, so the ghost was published (+100 kWh in Home Assistant's
+// Energy dashboard) and the real meter was then held as lower until Accept.
+func TestTooFastHoldOutlastsADarkSpell(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		steps []string
+	}{
+		{"restart, dark 10 min", []string{"restart", "dark 20"}},
+		{"restart, dark 20 min", []string{"restart", "dark 40"}},
+		{"move-box, dark 20 min", []string{"move-box", "dark 40"}},
+		{"dark 20 min, restart", []string{"dark 40", "restart"}},
+		{"real frame, dark 20 min", []string{"real", "dark 40"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g, w, r := holdRigAt(t, 5, "4915.1", 5*time.Minute)
+			since := r.Value().HeldSince
+			for _, s := range c.steps {
+				var n int
+				switch s {
+				case "restart", "move-box":
+					g.now = g.now.Add(30 * time.Second)
+					w, r = restartAs(t, g, w, s)
+				case "real":
+					g.now = g.now.Add(30 * time.Second)
+					g.show(r, "4815.1", 1)
+				default:
+					if _, err := fmt.Sscanf(s, "dark %d", &n); err != nil {
+						t.Fatalf("step %q", s)
+					}
+				}
+				for i := 0; i < n; i++ {
+					g.now = g.now.Add(30 * time.Second)
+					g.show(r, "", 1)
+				}
+			}
+			if pub := readMisread(g, r, 10); pub > 0 {
+				t.Errorf("the misread was published %d times in 10 polls after the dark spell", pub)
+			}
+			st := r.Value()
+			if st.Held == nil || !st.Held.TooFast || st.Last != 4815.1 || st.HeldSince.Unix() != since.Unix() {
+				t.Fatalf("the misread isn't held as too fast for an accept: last %v, held %+v since %v (was %v)", st.Last, st.Held, st.HeldSince, since)
+			}
+			if err := r.AcceptRise(4915.1); err != nil {
+				t.Errorf("Accept isn't offered: %v", err)
+			}
+		})
+	}
+}
+
+// A ghost +100 that follows the meter up is held; then the display can't
+// be read for 20 min, with or without a restart or "Move the box with it"
+// before, while the meter climbs 40 kWh, more than 3 x max_rise. The ghost,
+// read again 140 above the last value published, is still held with
+// Accept and Problem shown, and the real meter is followed when it shows.
+// Before, a hold last read more than 10 min ago carried on only a reading
+// within 3 x max_rise of the held value: the ghost was published and the
+// real meter was then held as lower until Accept lower.
+func TestClimbingGhostHeldThroughADarkSpell(t *testing.T) {
+	for _, how := range []string{"none", "restart", "move-box"} {
+		t.Run(how, func(t *testing.T) {
+			store := openStore(t)
+			g := newRig(t, store)
+			g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
+			w := meterWatch(3, 5)
+			w.Interval = config.Duration(30 * time.Second)
+			r := g.start(w)
+			m := 4815.1
+			// poll reads v (nothing when 0) as the meter climbs 1 kWh, and
+			// reports whether a value above the meter was published.
+			poll := func(v float64) bool {
+				m++
+				g.now = g.now.Add(30 * time.Second)
+				text := ""
+				if v > 0 {
+					text = strconv.FormatFloat(v+1, 'f', 1, 64)
+				}
+				ev := g.show(r, text, 1)
+				return ev.HasValue && ev.Value > m+50
+			}
+			for i := 0; i < 12; i++ {
+				poll(m)
+			}
+			for i := 0; i < 10; i++ {
+				if poll(m + 100) {
+					t.Fatal("the ghost was published while it was read")
+				}
+			}
+			since := r.Value().HeldSince
+			if how != "none" {
+				g.now = g.now.Add(30 * time.Second)
+				m++
+				w, r = restartAs(t, g, w, how)
+			}
+			for i := 0; i < 40; i++ {
+				poll(0)
+			}
+			for i := 0; i < 10; i++ {
+				if poll(m + 100) {
+					t.Fatalf("the ghost was published after the dark spell, counter at %v, meter %v", r.Value().Last, m)
+				}
+			}
+			st := r.Value()
+			if st.Held == nil || !st.Held.TooFast || st.HeldSince.Unix() != since.Unix() {
+				t.Fatalf("the ghost isn't held as too fast for an accept: last %v, held %+v since %v (was %v)", st.Last, st.Held, st.HeldSince, since)
+			}
+			if rp, _ := r.LastReport(); !rp.Problem {
+				t.Errorf("Problem is off while the ghost is held: %+v", rp)
+			}
+			for i := 0; i < 12; i++ {
+				poll(m)
+			}
+			if st := r.Value(); st.Held != nil || math.Abs(st.Last-m) > 3 {
+				t.Errorf("the real meter isn't followed after the ghost: last %v, meter %v, held %+v", st.Last, m, st.Held)
+			}
+		})
+	}
+}
+
+// A stop itself longer than 10 min still counts as time the meter could
+// have climbed in: after watchglass was off for an hour, the meter read at
+// about the held value is followed, as the docs say.
+func TestTooFastHoldEndsAfterALongStop(t *testing.T) {
+	g, w, r := holdRigAt(t, 5, "4845.1", 5*time.Minute)
+	g.now = g.now.Add(time.Hour)
+	r = g.start(w)
+	for i := 0; i < 10; i++ {
+		g.now = g.now.Add(30 * time.Second)
+		g.show(r, "4847.1", 1)
+	}
+	if st := r.Value(); st.Last != 4847.1 || st.Held != nil {
+		t.Errorf("an hour after the hold the meter at 4847.1 isn't followed: last %v, held %+v", st.Last, st.Held)
+	}
+}
+
 // A misread that follows the meter up (a ghost top digit) is held for
 // hours; then the watch restarts, or one odd frame shows, and the real
 // meter is read again. The counter follows the real meter at once: the
@@ -309,6 +450,220 @@ func TestMeterClimbingToAHeldMisreadIsFollowed(t *testing.T) {
 				case "misread":
 					if pub > 0 || st.Held == nil || !st.Held.TooFast {
 						t.Errorf("the misread was published %d times after the stop, or isn't held as too fast: last %v, held %+v", pub, st.Last, st.Held)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A restart, a Save or "Move the box with it" in the middle of a hold
+// shows the hold from the start: the watch page offers Accept, and Home
+// Assistant's Problem stays on with the same reason and since, at every
+// poll. Before, both were gone for the polls the median takes to fill again
+// (2 min at the house setup, 20 min at a 5 min interval), so Home
+// Assistant saw the Problem go off and on again and the Accept button
+// wasn't there. The log still says the misread is held after the restart.
+func TestTooFastHoldShownFromTheStart(t *testing.T) {
+	for _, how := range []string{"restart", "move-box"} {
+		t.Run(how, func(t *testing.T) {
+			g, w, r := holdRigAt(t, 5, "4915.1", 5*time.Minute)
+			before, _ := r.LastReport()
+			since := r.Value().HeldSince
+			logged := g.logs.count("held back 4915.1")
+			g.now = g.now.Add(30 * time.Second)
+			_, r = restartAs(t, g, w, how)
+			check := func(when string) {
+				t.Helper()
+				st := r.Value()
+				// The store keeps whole seconds, as Home Assistant's since
+				// attribute shows them.
+				if st.Held == nil || !st.Held.TooFast || st.Held.Value != 4915.1 || st.Held.Last != 4815.1 || st.HeldSince.Unix() != since.Unix() {
+					t.Errorf("%s: the watch page doesn't show the hold: %+v since %v (was %v)", when, st.Held, st.HeldSince, since)
+				}
+			}
+			check("before the first poll")
+			for i := 1; i <= 6; i++ {
+				g.now = g.now.Add(30 * time.Second)
+				g.show(r, "4915.1", 1)
+				check(fmt.Sprintf("poll %d", i))
+				rp, _ := r.LastReport()
+				if !rp.Problem || rp.Reason != before.Reason || rp.Since.Unix() != before.Since.Unix() {
+					t.Errorf("poll %d: Problem %v %q since %v, want on, %q since %v", i, rp.Problem, rp.Reason, rp.Since, before.Reason, before.Since)
+				}
+			}
+			if n := g.logs.count("held back 4915.1"); n <= logged {
+				t.Errorf("the log doesn't say the misread is still held after the %s", how)
+			}
+		})
+	}
+	t.Run("accept before the first poll", func(t *testing.T) {
+		g, w, r := holdRigAt(t, 5, "4915.1", 5*time.Minute)
+		g.now = g.now.Add(30 * time.Second)
+		r = g.start(w)
+		if err := r.AcceptRise(4915.1); err != nil {
+			t.Fatalf("Accept on the page shown after the restart: %v", err)
+		}
+		pub := false
+		for i := 0; i < 6; i++ {
+			g.now = g.now.Add(30 * time.Second)
+			if ev := g.show(r, "4915.1", 1); ev.HasValue && ev.Value == 4915.1 {
+				pub = true
+			}
+		}
+		if st := r.Value(); !pub || st.Held != nil || st.Last != 4915.1 {
+			t.Errorf("the accepted value isn't published: last %v, held %+v", st.Last, st.Held)
+		}
+	})
+}
+
+// lowerRig is the house meter at 4815.1 that is then replaced: the new
+// one reads 12.4, held as lower than the last value until it is accepted.
+func lowerRig(t *testing.T) (*rig, config.Watch, *Runner) {
+	t.Helper()
+	store := openStore(t)
+	g := newRig(t, store)
+	g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
+	w := meterWatch(3, 5)
+	w.Interval = config.Duration(30 * time.Second)
+	r := g.start(w)
+	for i := 0; i < 12; i++ {
+		g.now = g.now.Add(30 * time.Second)
+		g.show(r, "4815.1", 1)
+	}
+	for i := 0; i < 10; i++ {
+		g.now = g.now.Add(30 * time.Second)
+		g.show(r, "12.4", 1)
+	}
+	if st := r.Value(); st.Held == nil || !st.Held.Lower {
+		t.Fatalf("the new meter isn't held as lower: %+v", st.Held)
+	}
+	return g, w, r
+}
+
+// A value held as lower (a replaced meter) is shown from the start after a
+// restart, a Save or "Move the box with it", as a rise held as too fast
+// is: the watch page offers Accept, and Home Assistant's Problem stays on
+// with the same reason and since. Before, both were gone for the polls the
+// median takes to fill again (20 min at a 5 min interval), on a counter
+// that can't move on until someone accepts the new meter.
+func TestLowerHoldShownFromTheStart(t *testing.T) {
+	for _, how := range []string{"restart", "move-box"} {
+		t.Run(how, func(t *testing.T) {
+			g, w, r := lowerRig(t)
+			before, _ := r.LastReport()
+			since := r.Value().HeldSince
+			g.now = g.now.Add(30 * time.Second)
+			_, r = restartAs(t, g, w, how)
+			check := func(when string) {
+				t.Helper()
+				st := r.Value()
+				if st.Held == nil || !st.Held.Lower || st.Held.Value != 12.4 || st.Held.Last != 4815.1 || st.HeldSince.Unix() != since.Unix() {
+					t.Errorf("%s: the watch page doesn't show the hold: %+v since %v (was %v)", when, st.Held, st.HeldSince, since)
+				}
+			}
+			check("before the first poll")
+			for i := 1; i <= 6; i++ {
+				g.now = g.now.Add(30 * time.Second)
+				g.show(r, "12.4", 1)
+				check(fmt.Sprintf("poll %d", i))
+				rp, _ := r.LastReport()
+				if !rp.Problem || rp.Reason != before.Reason || rp.Since.Unix() != before.Since.Unix() {
+					t.Errorf("poll %d: Problem %v %q since %v, want on, %q since %v", i, rp.Problem, rp.Reason, rp.Since, before.Reason, before.Since)
+				}
+			}
+		})
+	}
+	t.Run("accept before the first poll", func(t *testing.T) {
+		g, w, r := lowerRig(t)
+		g.now = g.now.Add(30 * time.Second)
+		r = g.start(w)
+		if err := r.AcceptLower(12.4); err != nil {
+			t.Fatalf("Accept on the page shown after the restart: %v", err)
+		}
+		for i := 0; i < 6; i++ {
+			g.now = g.now.Add(30 * time.Second)
+			g.show(r, "12.4", 1)
+		}
+		if st := r.Value(); st.Held != nil || st.Last != 12.4 {
+			t.Errorf("the accepted value isn't published: last %v, held %+v", st.Last, st.Held)
+		}
+		g.now = g.now.Add(30 * time.Second)
+		if r = g.start(w); r.Value().Held != nil {
+			t.Errorf("a restart after the accept shows a hold: %+v", r.Value().Held)
+		}
+	})
+	t.Run("display back at the old meter", func(t *testing.T) {
+		g, w, r := lowerRig(t)
+		for i := 0; i < 6; i++ {
+			g.now = g.now.Add(30 * time.Second)
+			g.show(r, "4815.1", 1)
+		}
+		g.now = g.now.Add(30 * time.Second)
+		if r = g.start(w); r.Value().Held != nil {
+			t.Errorf("a restart after the hold ended shows it again: %+v", r.Value().Held)
+		}
+	})
+}
+
+// The pace a hold keeps is per interval, and the hold keeps the interval
+// it was taken at: a Save that changes the interval in the middle of the
+// hold scales the pace, so a meter that climbed on to the misread's value
+// while the watch was stopped is still followed, and the misread itself
+// is still held. House setup, the meter at 4 kWh per 30 s and a +30
+// misread that follows it. Before, the pace was taken per new interval:
+// at 1 min the meter was taken to climb half as fast as it does, and the
+// real meter was held as too fast until Accept.
+func TestHeldPaceKeepsItsInterval(t *testing.T) {
+	for _, ni := range []time.Duration{10 * time.Second, time.Minute} {
+		for _, after := range []string{"real", "misread"} {
+			t.Run(fmt.Sprintf("%v/%s", ni, after), func(t *testing.T) {
+				store := openStore(t)
+				g := newRig(t, store)
+				g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
+				w := meterWatch(3, 5)
+				w.Interval = config.Duration(30 * time.Second)
+				r := g.start(w)
+				v, ivl := 4800.0, 30*time.Second
+				read := func(s float64) bool {
+					g.now = g.now.Add(ivl)
+					ev := g.show(r, strconv.FormatFloat(math.Round(s), 'f', 0, 64), 1)
+					return ev.HasValue && ev.Value > v+5
+				}
+				for i := 0; i < 20; i++ {
+					v += 4
+					read(v)
+				}
+				for i := 0; i < 6; i++ {
+					v += 4
+					read(v + 30)
+				}
+				if st := r.Value(); st.Held == nil || !st.Held.TooFast {
+					t.Fatalf("the misread isn't held as too fast: %+v", st.Held)
+				}
+				g.now = g.now.Add(4 * time.Minute)
+				v += 4 * 8
+				w.Interval, ivl = config.Duration(ni), ni
+				r = g.start(w)
+				step := 4 * float64(ni) / float64(30*time.Second)
+				pub := 0
+				for i := 0; i < 40; i++ {
+					v += step
+					if after == "real" {
+						read(v)
+					} else if read(v + 30) {
+						pub++
+					}
+				}
+				st := r.Value()
+				switch after {
+				case "real":
+					if st.Held != nil || st.Last < v-3*step-6 {
+						t.Errorf("the meter isn't followed after the Save: last %v, meter %v, held %+v", st.Last, v, st.Held)
+					}
+				case "misread":
+					if pub > 0 || st.Held == nil || !st.Held.TooFast {
+						t.Errorf("the misread was published %d times after the Save, or isn't held as too fast: last %v, held %+v", pub, st.Last, st.Held)
 					}
 				}
 			})

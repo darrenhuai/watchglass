@@ -77,8 +77,10 @@ import (
 // the held value during unreadable polls or a restart is followed, while
 // a misread that keeps its lead over the meter, or stays put while the
 // meter stops, is held. The hold ends when a value is published or
-// accepted, and a hold last read longer than heldResume ago is timed as
-// any other rise.
+// accepted. However long nothing was read while watchglass ran, a run
+// above the held value by what the misread could have climbed since
+// still carries the hold on, unless it is where the meter is; after
+// watchglass was stopped longer than heldResume, nothing does (timeStop).
 
 // Hold says why a counter's value was held back, for the log and the
 // watch page.
@@ -119,14 +121,18 @@ type HeldRise struct {
 	// before the misread showed: resumes tells the real meter, climbing
 	// on at that pace, from the misread by it.
 	Pace float64
+	// Seen is the last time the watch was running with the hold, read or
+	// not, as the runner saved it (zero: At). RestoreCounterHeld times the
+	// stop from it.
+	Seen time.Time
 }
 
-// heldResume is how long after a rise was last held as too fast a run
-// with about its value still carries the hold on (resumes): a quick
-// restart, a Save or "Move the box with it" keeps it, while after a
-// longer stop the run is timed from the last value published, as time
-// the meter could have climbed in. A watch polled less often than every
-// heldResume/3 gets three intervals.
+// heldResume bounds two things. Within a run that never broke, leavesHold
+// tells the meter from the misread only this long after the rise was last
+// held as too fast. A hold put back after watchglass was stopped longer than this
+// (heldStopped) carries on no run at all (resumes): the time it was off
+// counts as time the meter could have climbed in. A watch polled less
+// often than every heldResume/3 gets three intervals.
 const heldResume = 10 * time.Minute
 
 type counterGate struct {
@@ -176,6 +182,11 @@ type counterGate struct {
 	runResumed bool
 	held       HeldRise
 	hasHeld    bool
+	// heldStopped marks a hold put back after a stop longer than
+	// heldResume (RestoreCounterHeld), until a run is held again; and
+	// heldUntimed one whose stop isn't timed yet (timeStop).
+	heldStopped bool
+	heldUntimed bool
 }
 
 // monoBand is how far above a jump, in MaxRise, a reading still agrees
@@ -265,25 +276,47 @@ func (c *counterGate) agrees(v float64) bool {
 // isn't about where the meter has got to (meterReaches). A reading well
 // below the held value, or far above where the misread could be, or
 // where the meter is, is the real meter again, and is timed from the last
-// value published (tooFast); so is anything read longer than heldResume
-// (or three intervals, when longer) after the hold was.
+// value published (tooFast); so is anything at all after a stop longer
+// than heldResume (heldStopped).
 func (c *counterGate) resumes(v float64, now time.Time) bool {
-	if !c.hasHeld || c.maxRise <= 0 || c.base <= 0 {
+	c.timeStop(now)
+	if !c.hasHeld || c.heldStopped || c.maxRise <= 0 || c.base <= 0 {
 		return false
 	}
 	gap := now.Sub(c.held.At)
-	if gap > max(heldResume, 3*c.base) {
-		return false
-	}
 	d := v - c.held.Value
 	if d < -c.maxRise {
 		return false
 	}
+	// However long nothing was read (a dark display, a camera outage, a
+	// short restart in between), a misread that follows the meter up may
+	// have climbed with it, so the band grows with the time. Past
+	// heldResume a reading above the held value can be that misread or
+	// the real meter that climbed past it unseen, and nothing tells them
+	// apart but meterReaches: it is held until the meter is where its pace
+	// puts it, or someone accepts it.
 	ivls := math.Max(float64(gap)/float64(c.base), 0)
 	if d > monoBand*c.maxRise+(c.held.Pace+c.maxRise)*ivls {
 		return false
 	}
 	return !c.meterReaches(v, now)
+}
+
+// timeStop times the stop a hold was put back after (RestoreCounterHeld),
+// at the first poll after it (CounterPolled) or else the first reading:
+// from the last time the watch was running with the hold (HeldRise.Seen,
+// or At) to now. A stop longer than heldResume (or three intervals) marks
+// it heldStopped.
+func (c *counterGate) timeStop(now time.Time) {
+	if !c.hasHeld || !c.heldUntimed {
+		return
+	}
+	seen := c.held.At
+	if c.held.Seen.After(seen) {
+		seen = c.held.Seen
+	}
+	c.heldStopped = now.Sub(seen) > max(heldResume, 3*c.base)
+	c.heldUntimed = false
 }
 
 // meterReaches reports whether v, read now, is about where the real
@@ -423,14 +456,26 @@ func (e *Evaluator) RestoreCounterAt(last float64, at time.Time) {
 
 // RestoreCounterHeld puts back a rise the counter held as too fast before
 // a restart (CounterHeld), after RestoreCounterAt: a run that starts with
-// about that value is held again (resumes) until someone accepts it. It
-// does nothing without a last value, or for a value not above it.
+// about that value is held again (resumes) until someone accepts it,
+// unless the watch was stopped longer than heldResume (timeStop). It does
+// nothing without a last value, or for a value not above it.
 func (e *Evaluator) RestoreCounterHeld(h HeldRise) {
 	c := e.counter
 	if c == nil || !c.has || !(h.Value > c.last) {
 		return
 	}
 	c.held, c.hasHeld = h, true
+	c.heldStopped, c.heldUntimed = false, true
+}
+
+// CounterPolled tells the counter the watch is polling now, whether the
+// poll reads anything or not: the first poll after RestoreCounterHeld
+// times the stop the hold was put back after, so unreadable polls after
+// a short stop don't count as part of it (timeStop).
+func (e *Evaluator) CounterPolled() {
+	if e.counter != nil {
+		e.counter.timeStop(e.Now())
+	}
 }
 
 // CounterHeld is the rise the counter holds as too fast to be the meter,
@@ -510,6 +555,7 @@ func (c *counterGate) check(v float64, now time.Time) *Hold {
 		// really climbs, and the real reading, when it shows again, is
 		// timed over all that time.
 		c.held, c.hasHeld = HeldRise{Value: v, At: now, OneReading: c.runOne, Over: c.runOver, Pace: c.heldPace()}, true
+		c.heldStopped, c.heldUntimed = false, false
 	}
 	return h
 }
