@@ -16,7 +16,9 @@ import (
 //     a "1" the box cut through stays (layoutCells reads that as '?');
 //   - along the top or bottom edge, longer than twice the widest piece of
 //     ink inside the box: a digit's bar cut by the box is no longer than
-//     the digit is wide.
+//     the digit is wide. In the flattened crop (withFlatLight) one along
+//     the top that hangs down into the digits' row stays: there the
+//     strip has run into a digit's top bar.
 //
 // Anything else on an edge stays, and is read or flagged as it was.
 const (
@@ -58,6 +60,14 @@ func dropEdgeStrips(m bitmap, blobs []blob, wk *work) []blob {
 		side := bot >= top && (b.x0 == 0 || b.x1 == m.w-1) && b.h() >= edgeStripAspect*b.w() &&
 			b.h() >= bot-top+1 && (b.y0 <= top-past || b.y1 >= bot+past)
 		flat := maxW > 0 && (b.y0 == 0 || b.y1 == m.h-1) && b.w() >= edgeStripAspect*b.h() && b.w() > edgeStripLongRatio*maxW
+		// In the flattened crop (withFlatLight), a strip along the top
+		// that hangs down into the digits' row has taken a digit's top bar
+		// with it: erased, it would leave the rest of that digit a
+		// fragment, and of a 7 nothing a cell is made of (377541 read
+		// 37541 on a meter whose box took in a sliver of the housing).
+		if flat && m.flat && bot >= top && b.y0 == 0 && b.y1 > top+(bot-top+1)/4 {
+			flat = false
+		}
 		if side || flat {
 			eraseBlob(m, b, wk)
 			continue
