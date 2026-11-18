@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/hass"
 	"github.com/darrenhuai/watchglass/internal/imgproc"
 	"github.com/darrenhuai/watchglass/internal/notify"
 	"github.com/darrenhuai/watchglass/internal/ocr"
@@ -532,7 +533,7 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	src, err := s.NewSource(wc)
@@ -1138,6 +1139,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		form.Errors = append(form.Errors, friendlyConfigError(err))
 	} else if _, taken := s.findWatch(name); taken {
 		form.Errors = append(form.Errors, friendlyConfigError(fmt.Errorf("duplicate watch name %q", name)))
+	} else if owner, slug, clash := s.slugTaken(name); clash {
+		// Home Assistant would never get this watch (hass.SlugClashes). Only
+		// here: a config.yaml that already has such a pair still loads.
+		form.Errors = append(form.Errors, fieldError{"name", fmt.Sprintf("Home Assistant can't tell this name apart from the watch %q: both give the ID %s. %s Pick a name whose ID differs, for example with a Latin word or another number.", owner, slug, haIDRule)})
 	}
 	if src == "" {
 		form.Errors = append(form.Errors, fieldError{"source", "Enter the camera's source URL."})
@@ -1245,6 +1250,9 @@ type detailData struct {
 	// MQTT is whether config.yaml has an mqtt: block: the Home Assistant
 	// fieldset (Unit, Device class) says whether HA gets them now.
 	MQTT bool
+	// HASkip is set when Home Assistant doesn't get this watch: a watch
+	// before it in config.yaml has a name that gives the same ID.
+	HASkip *hass.SlugClash
 	// Flash is the confirmation after a save or create redirect.
 	Flash *flash
 	// Form is set when a save was rejected: the page is re-rendered with
@@ -1265,7 +1273,7 @@ type detailData struct {
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	data := s.detailFor(r, wc)
@@ -1290,8 +1298,35 @@ func (s *Server) detailFor(r *http.Request, wc config.Watch) detailData {
 		Base:               s.base(r),
 		ConfigFile:         s.configFile(),
 		MQTT:               s.MQTTStatus != nil,
+		HASkip:             s.haSkipFor(wc.Name),
 		HistoryKept:        s.historyKept(),
 	}
+}
+
+// haIDRule says how hass.Slug makes a watch's Home Assistant ID, for the
+// messages about two names that give the same one: an ID like "1" (from
+// Котёл 1 and Бойлер 1) looks arbitrary without it. detail.html's ha-skip
+// note has the same sentence.
+const haIDRule = "Home Assistant's ID for a watch is its name in lower case, keeping only a to z, 0 to 9, _ and -, with one dash in place of anything else between them."
+
+// noWatch answers a page or a form post for a watch that isn't there (a
+// bookmark to a deleted or renamed watch, a Save pressed in the seconds
+// before the Live panel noticed): the error page, with a way back to the
+// list. Status 404.
+func (s *Server) noWatch(w http.ResponseWriter, r *http.Request) {
+	s.renderError(w, r, http.StatusNotFound, errorPageData{
+		Title:     "No watch called " + r.PathValue("name"),
+		Message:   "It may have been deleted or renamed.",
+		BackURL:   "/",
+		BackLabel: "All watches",
+	})
+}
+
+// noWatchText is noWatch for the requests app.js makes itself (the
+// snapshot, Test this region, Send test notification), which show the
+// body as text: the same words, without the page around them.
+func noWatchText(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, "No watch called "+r.PathValue("name")+". It may have been deleted or renamed.", http.StatusNotFound)
 }
 
 // errorPageData feeds error.html, which is only for failures a form can't
@@ -1558,7 +1593,7 @@ func readingVerdict(trig config.Trigger, engine, reading string, unsure bool) te
 func (s *Server) testRegion(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	// Error bodies here are text/plain (see grabError); app.js renders a
@@ -1805,7 +1840,7 @@ type notifyTestData struct {
 func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	lines := notifyLines(r.FormValue("notify"))
@@ -2150,7 +2185,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	base, ok := s.findWatch(name)
 	if !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	// renderError prefixes BasePath itself.
@@ -2346,7 +2381,7 @@ func (s *Server) blockedTrigger(base, updated config.Watch) string {
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := s.findWatch(name); !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	s.applyMu.Lock()

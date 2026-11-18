@@ -254,6 +254,12 @@ func TestFlashCookieIsSecureOverHTTPS(t *testing.T) {
 // starts the watch the way main does after a restart.
 func restartedServer(t *testing.T, fired time.Time, delivered bool) *Server {
 	t.Helper()
+	return restartedServerWith(t, fired, delivered, config.Trigger{Type: "pixel_change", Threshold: 10})
+}
+
+// restartedServerWith is restartedServer for a watch with trigger trig.
+func restartedServerWith(t *testing.T, fired time.Time, delivered bool, trig config.Trigger) *Server {
+	t.Helper()
 	store, err := history.Open(filepath.Join(t.TempDir(), "wg.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +270,7 @@ func restartedServer(t *testing.T, fired time.Time, delivered bool) *Server {
 		Source:   "http://unused.invalid/snap.jpg",
 		Interval: config.Duration(time.Hour),
 		Region:   config.Region{X: 0, Y: 0, W: 1, H: 1},
-		Trigger:  config.Trigger{Type: "pixel_change", Threshold: 10},
+		Trigger:  trig,
 		Notify:   []string{"generic+http://127.0.0.1:9/" + "hook"},
 	}
 	if err := store.SaveTriggerState("printer", history.TriggerState{Fingerprint: runner.Fingerprint(w), LastFired: fired, Delivered: delivered}); err != nil {
@@ -321,7 +327,7 @@ func TestLiveSaysTheLastAlertFromBeforeARestart(t *testing.T) {
 	s = restartedServer(t, old, false)
 	_, live = get(t, s.Handler(), "/watch/printer/live")
 	want = `<p class="delivery delivery-restored">Last fired at <time class="mono" datetime="` + old.UTC().Format(time.RFC3339) +
-		`">Mar 4, 20:43:43</time>, before watchglass restarted. That alert may not have gone out, so it goes out again if the condition still holds.</p>`
+		`">Mar 4, 20:43:43</time>, before watchglass restarted. That alert may not have gone out, and it isn't sent again: after a restart the watch compares with its first new reading.</p>`
 	if !strings.Contains(live, want) {
 		t.Errorf("an undelivered fire from another day: want %s; fragment:\n%s", want, live)
 	}

@@ -29,8 +29,11 @@ import (
 // changes what is logged or what notifications carry.
 
 var (
-	errURLRe    = regexp.MustCompile(`(?i)\b(?:https?|rtsps?)://[^\s"'<>]+`)
-	errStatusRe = regexp.MustCompile(`\bstatus (\d{3})\b`)
+	errURLRe = regexp.MustCompile(`(?i)\b(?:https?|rtsps?)://[^\s"'<>]+`)
+	// The http source's "snapshot <url>: status 404". Not ffmpeg's "exit
+	// status 254": on Linux, macOS and in Docker ffmpeg exits with its
+	// error code mod 256, nearly always three digits.
+	errStatusRe = regexp.MustCompile(`(?:^|: )status (\d{3})\b`)
 	// ffmpeg prefixes its log lines with the emitting context's address,
 	// e.g. "[tcp @ 000001a887cf3200] ", which is noise to a reader.
 	ffmpegCtxRe  = regexp.MustCompile(`\[[^\]@\s]+ @ (?:0x)?[0-9A-Fa-f]+\]\s*`)
@@ -109,7 +112,9 @@ func summarizeErr(msg string) string {
 		return by("HOST answered HTTP "+m[1], "Camera answered HTTP "+m[1])
 	}
 	switch {
-	case strings.Contains(low, "ffmpeg") && (strings.Contains(low, "executable file not found") ||
+	// An ffmpeg that exited ran: its "No such file or directory" is about
+	// what it was asked to open, such as a /dev/video0 that isn't there.
+	case strings.Contains(low, "ffmpeg") && !strings.Contains(low, "exit status") && (strings.Contains(low, "executable file not found") ||
 		strings.Contains(low, "no such file or directory") && !strings.Contains(low, "://")):
 		return "ffmpeg isn't installed"
 	case strings.Contains(low, "decode") || strings.Contains(low, "image header") || strings.Contains(low, "unknown format"):
@@ -131,6 +136,8 @@ func summarizeErr(msg string) string {
 // the container or VM watchglass runs in, not the computer the camera (or
 // the demo's fakecam.py) is on, and "Connection refused" says nothing
 // about that. WATCHGLASS_IN_CONTAINER (set by the image) makes it certain.
+// And a USB camera ffmpeg wasn't allowed to open (v4l2DeniedHint) or
+// couldn't find (v4l2MissingHint).
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
@@ -154,16 +161,64 @@ func errHint(msg string) string {
 		return "Put the camera's user and password in the source URL: " + scheme + "://user:password@camera/…"
 	}
 	low := strings.ToLower(msg)
+	if strings.Contains(low, "video4linux2") && strings.Contains(low, "permission denied") {
+		return v4l2DeniedHint()
+	}
+	if strings.Contains(low, "video4linux2") && strings.Contains(low, "no such file or directory") {
+		return v4l2MissingHint(msg)
+	}
 	if !strings.Contains(low, "refused") && !strings.Contains(low, "no connection could be made") {
 		return ""
 	}
 	if !loopbackHost(errHost(msg)) {
 		return ""
 	}
-	if v := strings.ToLower(strings.TrimSpace(os.Getenv("WATCHGLASS_IN_CONTAINER"))); v == "1" || v == "true" || v == "yes" || v == "on" {
+	if inContainer() {
 		return "watchglass runs in a container here, and 127.0.0.1 is the container itself. Use the camera host's LAN IP, or host.docker.internal for a camera on the Docker host."
 	}
 	return "If watchglass runs in Docker or WSL, 127.0.0.1 is that container, not your computer. Use the host's LAN IP or host.docker.internal."
+}
+
+// v4l2DeniedHint is errHint's advice for a USB camera (a v4l2: source)
+// that ffmpeg wasn't allowed to open: the device belongs to the video
+// group. The Home Assistant add-on (SUPERVISOR_TOKEN) maps no video devices,
+// so neither hint would help there, and it says nothing.
+func v4l2DeniedHint() string {
+	if os.Getenv("SUPERVISOR_TOKEN") != "" {
+		return ""
+	}
+	if inContainer() {
+		return "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose."
+	}
+	return "Add the user watchglass runs as to the video group (sudo usermod -aG video <user>). It takes effect when that user logs in again or the service restarts."
+}
+
+// v4l2DeviceRe finds the device ffmpeg's v4l2 input couldn't open.
+var v4l2DeviceRe = regexp.MustCompile(`Cannot open video device (/[^\s:]+)`)
+
+// v4l2MissingHint is errHint's advice for a USB camera (a v4l2: source)
+// whose device isn't there. In a container that is nearly always a
+// container started without the device; outside one, a wrong path or a
+// camera that isn't plugged in. The add-on maps no video devices, so it
+// says nothing there.
+func v4l2MissingHint(msg string) string {
+	if os.Getenv("SUPERVISOR_TOKEN") != "" {
+		return ""
+	}
+	dev := "/dev/video0"
+	if m := v4l2DeviceRe.FindStringSubmatch(msg); m != nil {
+		dev = m[1]
+	}
+	if inContainer() {
+		return "Pass the camera into the container: --device " + dev + " for docker run, or devices: [\"" + dev + ":" + dev + "\"] in Compose."
+	}
+	return "There is no " + dev + " on this computer. Check the path and that the camera is plugged in: ls /dev/video* lists the ones it has."
+}
+
+// inContainer reports WATCHGLASS_IN_CONTAINER, which the image sets.
+func inContainer() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("WATCHGLASS_IN_CONTAINER")))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 // testGrabText is the summary line /test answers with when its grab

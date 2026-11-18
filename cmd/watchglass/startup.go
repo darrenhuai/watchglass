@@ -386,20 +386,49 @@ func probeWatchglass(listen string) error {
 }
 
 // listenError explains a failed listen. The common one is a port another
-// program (or another watchglass) already has, and the fix is a free one.
-func listenError(listen string, err error) error {
+// program (or another watchglass) already has, and the fix is a free one:
+// the first of the next ten ports that binds now. The hint names the flag,
+// not a command line: "watchglass -listen ..." typed as it is fails in
+// PowerShell and in a Unix shell, where the binary is ./watchglass. With
+// demo (watchglass started with -demo) the flag keeps -demo, or following
+// the hint would start the user's own config instead of the demo.
+func listenError(listen string, demo bool, err error) error {
 	var errno syscall.Errno
 	// 10048 is Windows' WSAEADDRINUSE, which syscall.EADDRINUSE isn't.
 	if !errors.As(err, &errno) || (errno != syscall.EADDRINUSE && errno != 10048) {
 		return err
 	}
-	msg := fmt.Sprintf("%v\nAnother program is already using %s. Close it, or start watchglass on a free port", err, listen)
-	if host, port, perr := net.SplitHostPort(listen); perr == nil {
-		if n, aerr := strconv.Atoi(port); aerr == nil && n > 0 && n < 65535 {
-			msg += fmt.Sprintf(" from a terminal: watchglass -listen %s", net.JoinHostPort(host, strconv.Itoa(n+1)))
+	flags := "-listen"
+	if demo {
+		flags = "-demo -listen"
+	}
+	msg := fmt.Sprintf("%v\nAnother program is already using %s. Close it, or start watchglass from a terminal ", err, listen)
+	host, port, perr := net.SplitHostPort(listen)
+	n, aerr := strconv.Atoi(port)
+	if perr != nil || aerr != nil || n <= 0 || n > 65535 {
+		return errors.New(msg + "on a free port with " + flags)
+	}
+	for p := n + 1; p <= n+10 && p <= 65535; p++ {
+		if addr := net.JoinHostPort(host, strconv.Itoa(p)); portFree(addr) {
+			return errors.New(msg + "on a free port with " + flags + " " + addr)
 		}
 	}
-	return errors.New(msg)
+	// None of the ten binds: one past them, which wasn't tried.
+	if p := n + 11; p <= 65535 {
+		return errors.New(msg + "on another port, for example with " + flags + " " + net.JoinHostPort(host, strconv.Itoa(p)))
+	}
+	return errors.New(msg + "on another port with " + flags)
+}
+
+// portFree reports whether addr can be listened on now. A variable so a
+// test can say which ports are taken.
+var portFree = func(addr string) bool {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
 }
 
 // isLoopback reports whether listen only accepts connections from this
