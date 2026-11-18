@@ -75,6 +75,16 @@ type meter struct {
 	savedHeld    trigger.HeldRise
 	hasSavedHeld bool
 	tooFastSince time.Time
+	// savedSince and savedSeen are the since and the Seen the store has
+	// with savedHeld (noteRunning).
+	savedSince, savedSeen time.Time
+	// heldRestored: status.Held is the saved hold, shown from the start
+	// (restoreCounter), until a reading holds or publishes a value.
+	heldRestored bool
+	// savedLower: the store holds a value held as lower (a replaced
+	// meter), savedLowerValue, so a restart shows that hold from the start.
+	savedLower      bool
+	savedLowerValue float64
 }
 
 // counterRefresh is how stale the saved time of a counter's last value
@@ -141,13 +151,34 @@ func (r *Runner) restoreCounter() {
 	}
 	r.eval.RestoreCounterAt(c.Last, c.Updated)
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = c.Last, true, c.Updated
-	if c.HasHeld {
+	if c.HasHeld && c.Held.Lower {
+		// A value held as lower before the restart (a replaced meter):
+		// shown from the start, as a rise held as too fast is, so the
+		// watch page offers Accept and Home Assistant's Problem stays on
+		// with its since while the median fills again.
+		r.meter.savedLower, r.meter.savedLowerValue = true, c.Held.Value
+		if c.Held.Value < c.Last {
+			r.meter.status.Held = &trigger.Hold{Value: c.Held.Value, Last: c.Last, Lower: true}
+			r.meter.status.HeldSince, r.meter.heldRestored = c.Held.Since, true
+		}
+	} else if c.HasHeld {
 		// A rise held as too fast before the restart: a run that starts
-		// with about that value is held again, and keeps its since.
-		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace}
+		// with about that value is held again, and keeps its since. The
+		// pace is per interval: a Save that changed the interval scales it.
+		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace, Seen: c.Held.Seen}
+		if c.Held.Per > 0 && c.Held.Per != r.baseIvl {
+			h.Pace *= float64(r.baseIvl) / float64(c.Held.Per)
+		}
 		r.eval.RestoreCounterHeld(h)
 		if _, ok := r.eval.CounterHeld(); ok {
 			r.meter.savedHeld, r.meter.hasSavedHeld, r.meter.tooFastSince = h, true, c.Held.Since
+			r.meter.savedSince, r.meter.savedSeen = c.Held.Since, h.Seen
+			// Shown from the start, so the watch page offers Accept and
+			// Home Assistant's Problem stays on while the median fills
+			// again; the first reading held or published takes over.
+			r.meter.status.Held = &trigger.Hold{Value: h.Value, Last: c.Last, MaxRise: w.MaxRise, Need: w.RiseConfirm(),
+				TooFast: true, OneReading: h.OneReading, Over: h.Over, Resumed: true}
+			r.meter.status.HeldSince, r.meter.heldRestored = c.Held.Since, true
 		}
 	}
 	r.meter.status.Last, r.meter.status.HasLast = c.Last, true
@@ -240,9 +271,12 @@ func (r *Runner) Value() ValueStatus {
 }
 
 // takeAccept hands the evaluator a value accepted since the last poll:
-// lower than its last value (AcceptLower) or higher (AcceptRise). It runs
-// on the poll goroutine, before the frame is read.
+// lower than its last value (AcceptLower) or higher (AcceptRise), after
+// noting the watch is still running with a held rise (noteRunning). It
+// runs on the poll goroutine, at the start of every poll, before the frame
+// is read.
 func (r *Runner) takeAccept() {
+	r.noteRunning()
 	r.meter.mu.Lock()
 	p, restored, rise := r.meter.pending, r.meter.restored, r.meter.pendingRise
 	held := r.meter.status.Held
@@ -330,7 +364,7 @@ func (r *Runner) clearStored(v, last float64) {
 		return
 	}
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
-	r.meter.hasSavedHeld = false
+	r.meter.hasSavedHeld, r.meter.savedLower = false, false
 }
 
 // clearUnclear tries again to clear an accept the store still holds
@@ -354,7 +388,7 @@ func (r *Runner) clearUnclear(last float64) bool {
 	}
 	r.meter.mu.Unlock()
 	r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, r.eval.Now()
-	r.meter.hasSavedHeld = false
+	r.meter.hasSavedHeld, r.meter.savedLower = false, false
 	return true
 }
 
@@ -366,7 +400,9 @@ func (r *Runner) clearUnclear(last float64) bool {
 // moves and at least every counterRefresh while it lasts: a restart, a
 // Save or "Move the box with it" in the middle of the hold then finds it
 // (RestoreCounterHeld) and doesn't count the hold as time the meter could
-// have climbed in, and the hold keeps the since it began with. A rise
+// have climbed in, and the hold keeps the since it began with. A value
+// held as lower is saved when it begins or changes, so the page shows it,
+// with its since, from the start after one. A rise
 // accepted on the page while this reading was read, that the counter
 // published or got past by itself, is done with at once. It runs on the
 // poll goroutine.
@@ -375,7 +411,13 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	now := r.eval.Now()
 	r.meter.mu.Lock()
 	st := &r.meter.status
-	newHold := ev.Held != nil && (st.Held == nil || st.Held.Lower != ev.Held.Lower || st.Held.TooFast != ev.Held.TooFast)
+	// The hold shown from the start is the store's: the first one read
+	// after it is logged, and keeps the since when it resumes it.
+	newHold := ev.Held != nil && (st.Held == nil || r.meter.heldRestored || st.Held.Lower != ev.Held.Lower || st.Held.TooFast != ev.Held.TooFast)
+	keepLower := newHold && r.meter.heldRestored && ev.Held.Lower && st.Held != nil && st.Held.Lower
+	if ev.Held != nil || ev.HasValue {
+		r.meter.heldRestored = false
+	}
 	if ev.HasValue {
 		st.Value, st.HasValue, st.At = ev.Value, true, at
 		st.Held, st.HeldSince = nil, time.Time{}
@@ -384,7 +426,9 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	}
 	if ev.Held != nil {
 		if newHold {
-			st.HeldSince = at
+			if !keepLower {
+				st.HeldSince = at
+			}
 			if ev.Held.TooFast {
 				// The same hold carried on after an odd frame or a
 				// restart keeps the since it began with.
@@ -398,6 +442,7 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 		h := *ev.Held
 		st.Held = &h
 	}
+	heldSince := st.HeldSince
 	st.Last, st.HasLast = last, hasLast
 	var reached *float64
 	if p := r.meter.pending; p != nil && r.meter.pendingRise && hasLast && last >= *p {
@@ -419,16 +464,27 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	idle := ev.HasValue && now.Sub(r.meter.savedAt) >= counterRefresh
 	// A saved hold that has ended (a value was published) is cleared
 	// with the last value.
-	ended := r.meter.hasSavedHeld && !hasHeld
+	ended := r.meter.hasSavedHeld && !hasHeld ||
+		r.meter.savedLower && (ev.HasValue || ev.Held != nil && !ev.Held.Lower)
 	if moved || idle || ended {
 		if err := r.store.SaveCounterLastAt(r.watch.Name, last, now); err != nil {
 			r.logf("watch %s: save counter: %v", r.watch.Name, err)
 		} else {
 			r.meter.savedLast, r.meter.hasSavedLast, r.meter.savedAt = last, true, now
-			r.meter.hasSavedHeld = false
+			r.meter.hasSavedHeld, r.meter.savedLower = false, false
 		}
 	}
 	if !hasHeld {
+		// A value held as lower is saved too, so a restart, a Save or
+		// "Move the box with it" shows it from the start (restoreCounter).
+		if lo := ev.Held; lo != nil && lo.Lower && (!r.meter.savedLower || lo.Value != r.meter.savedLowerValue) {
+			err := r.store.SaveCounterHeld(r.watch.Name, history.CounterHeld{Value: lo.Value, At: now, Since: heldSince, Lower: true})
+			if err != nil {
+				r.logf("watch %s: save counter: %v", r.watch.Name, err)
+			} else {
+				r.meter.savedLower, r.meter.savedLowerValue = true, lo.Value
+			}
+		}
 		return
 	}
 	sh := r.meter.savedHeld
@@ -438,14 +494,47 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 		if since.IsZero() {
 			since = at
 		}
-		err := r.store.SaveCounterHeld(r.watch.Name, history.CounterHeld{
-			Value: held.Value, At: held.At, Since: since, OneReading: held.OneReading, Over: held.Over, Pace: held.Pace})
-		if err != nil {
-			r.logf("watch %s: save counter: %v", r.watch.Name, err)
-		} else {
-			r.meter.savedHeld, r.meter.hasSavedHeld = held, true
-		}
+		r.saveHeld(held, since, now)
 	}
+}
+
+// saveHeld stores held, a rise held as too fast that began at since, as
+// the counter's hold, with seen as the last time the watch was running
+// with it (CounterHeld.Seen). It runs on the poll goroutine.
+func (r *Runner) saveHeld(held trigger.HeldRise, since, seen time.Time) {
+	err := r.store.SaveCounterHeld(r.watch.Name, history.CounterHeld{
+		Value: held.Value, At: held.At, Since: since, OneReading: held.OneReading, Over: held.Over, Pace: held.Pace, Per: r.baseIvl, Seen: seen})
+	if err != nil {
+		r.logf("watch %s: save counter: %v", r.watch.Name, err)
+		return
+	}
+	r.meter.savedHeld, r.meter.hasSavedHeld = held, true
+	r.meter.savedSince, r.meter.savedSeen = since, seen
+	r.meter.savedLower = false
+}
+
+// noteRunning tells the counter the watch is polling (CounterPolled), and
+// saves, at least every counterRefresh, that the watch is still running
+// with the rise the store holds as too fast, whether this poll reads
+// anything or not (a dark display, a closed gate, a camera that
+// doesn't answer). A restart, a Save or "Move the box with it" then times
+// the stop from it (RestoreCounterHeld): a display that was dark for long
+// before a short stop isn't taken for a long stop, after which the time
+// counts as time the meter could have climbed in. It runs on the poll
+// goroutine, at the start of every poll (takeAccept).
+func (r *Runner) noteRunning() {
+	r.eval.CounterPolled()
+	if r.store == nil || !r.meter.hasSavedHeld {
+		return
+	}
+	now := r.eval.Now()
+	if now.Sub(r.meter.savedSeen) < counterRefresh {
+		return
+	}
+	if _, ok := r.eval.CounterHeld(); !ok {
+		return
+	}
+	r.saveHeld(r.meter.savedHeld, r.meter.savedSince, now)
 }
 
 func (r *Runner) logHold(h trigger.Hold) {

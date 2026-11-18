@@ -174,9 +174,9 @@ type CounterState struct {
 	// when it shows again, is timed from the last publish (Held keeps the
 	// hold itself).
 	Updated time.Time
-	// Held is a rise the counter was holding as too fast to be the meter
-	// when it was saved (HasHeld), until it published a value or took an
-	// accept.
+	// Held is a rise the counter was holding as too fast to be the meter,
+	// or a value it was holding as lower (Held.Lower), when it was saved
+	// (HasHeld), until it published a value or took an accept.
 	Held    CounterHeld
 	HasHeld bool
 }
@@ -184,7 +184,12 @@ type CounterState struct {
 // CounterHeld is a rise a counter holds as too fast to be the meter
 // (trigger.HeldRise): the value, when it was last held (At), what its rise
 // was timed over (OneReading, Over), the pace the meter kept per interval
-// (Pace), and when the hold began (Since).
+// (Pace) and that interval (Per; zero in a hold saved before it was kept),
+// and when the hold began (Since), and the last time the watch was running
+// with it (Seen; zero in a hold saved before it was kept). Lower marks a
+// value held as lower than Last instead (a replaced meter): only Value, At
+// and Since are kept, so the watch page offers Accept from the start after
+// a restart.
 type CounterHeld struct {
 	Value      float64
 	At         time.Time
@@ -192,6 +197,9 @@ type CounterHeld struct {
 	OneReading bool
 	Over       time.Duration
 	Pace       float64
+	Per        time.Duration
+	Seen       time.Time
+	Lower      bool
 }
 
 // heldJSON is CounterHeld as the held column keeps it.
@@ -202,10 +210,13 @@ type heldJSON struct {
 	One   bool    `json:"one,omitempty"`
 	Over  int64   `json:"over_ms"`
 	Pace  float64 `json:"pace,omitempty"`
+	Per   int64   `json:"per_ms,omitempty"`
+	Seen  int64   `json:"seen,omitempty"`
+	Lower bool    `json:"lower,omitempty"`
 }
 
 // SaveCounterHeld stores h as the rise watch's counter is holding as too
-// fast, beside its last value. It changes nothing for a watch with no
+// fast (or the value it holds as lower, h.Lower), beside its last value. It changes nothing for a watch with no
 // saved last value, and stores nothing where the column can't be added.
 func (s *Store) SaveCounterHeld(watch string, h CounterHeld) error {
 	if ok, err := s.tables(); !ok {
@@ -214,7 +225,11 @@ func (s *Store) SaveCounterHeld(watch string, h CounterHeld) error {
 	if !s.heldColumn() {
 		return nil
 	}
-	b, err := json.Marshal(heldJSON{Value: h.Value, At: h.At.Unix(), Since: h.Since.Unix(), One: h.OneReading, Over: h.Over.Milliseconds(), Pace: h.Pace})
+	j := heldJSON{Value: h.Value, At: h.At.Unix(), Since: h.Since.Unix(), One: h.OneReading, Over: h.Over.Milliseconds(), Pace: h.Pace, Per: h.Per.Milliseconds(), Lower: h.Lower}
+	if !h.Seen.IsZero() {
+		j.Seen = h.Seen.Unix()
+	}
+	b, err := json.Marshal(j)
 	if err != nil {
 		return err
 	}
@@ -304,7 +319,10 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	c.Updated = time.Unix(updated, 0)
 	var h heldJSON
 	if held != "" && json.Unmarshal([]byte(held), &h) == nil {
-		c.Held = CounterHeld{Value: h.Value, At: time.Unix(h.At, 0), Since: time.Unix(h.Since, 0), OneReading: h.One, Over: time.Duration(h.Over) * time.Millisecond, Pace: h.Pace}
+		c.Held = CounterHeld{Value: h.Value, At: time.Unix(h.At, 0), Since: time.Unix(h.Since, 0), OneReading: h.One, Over: time.Duration(h.Over) * time.Millisecond, Pace: h.Pace, Per: time.Duration(h.Per) * time.Millisecond, Lower: h.Lower}
+		if h.Seen != 0 {
+			c.Held.Seen = time.Unix(h.Seen, 0)
+		}
 		c.HasHeld = true
 	}
 	return c, true, nil

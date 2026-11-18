@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
@@ -85,7 +86,11 @@ func (s *Server) driftFor(r *http.Request, name string) *driftView {
 
 // driftMark is the dashboard row's marker: its label and, as its
 // title, the sentence the Live panel shows.
-type driftMark struct{ Label, Title string }
+// lost: the picture is out of view, not moved.
+type driftMark struct {
+	Label, Title string
+	lost         bool
+}
 
 // driftWarning is the dashboard row's marker, or nil.
 func (s *Server) driftWarning(r *http.Request, name string) *driftMark {
@@ -97,7 +102,40 @@ func (s *Server) driftWarning(r *http.Request, name string) *driftMark {
 	if d.State == drift.Lost {
 		label = "not in view"
 	}
-	return &driftMark{Label: label, Title: d.Sentence()}
+	return &driftMark{Label: label, Title: d.Sentence(), lost: d.State == drift.Lost}
+}
+
+// lostReason is how Home Assistant's Problem names a box out of view
+// (runner/report.go) when it tells it apart from the gate.
+const lostReason = "box not in view"
+
+// listMoved is the watch list's marker (driftWarning), left out when it
+// would only say again what the gate tag beside it says: a dark lens shuts
+// the gate and hides the picture around the box at the same poll, and Home
+// Assistant's Problem tells that as the gate's one cause ("gate closed 12
+// min"), so the list does too. A camera that moved, and a box out of view
+// that Problem names apart from the gate, still show. The error row draws
+// no gate tag, so renderIndex gives it driftWarning's marker instead.
+func (s *Server) listMoved(r *http.Request, wc config.Watch, gate *gateView, stale *staleView) *driftMark {
+	m := s.driftWarning(r, wc.Name)
+	if m == nil || !m.lost {
+		return m
+	}
+	gateTag := gate != nil && gate.Long || stale != nil && strings.HasPrefix(stale.Label, "gate closed ")
+	if !gateTag {
+		return m
+	}
+	get := s.reportOf
+	if get == nil {
+		if s.sup == nil {
+			return m
+		}
+		get = s.sup.Report
+	}
+	if rp, ok := get(wc.Name); ok && rp.Problem && !strings.Contains(rp.Reason, lostReason) {
+		return nil
+	}
+	return m
 }
 
 // sameMove is how far, in pixels, the offset a page showed may be from
