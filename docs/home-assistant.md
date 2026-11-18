@@ -63,7 +63,7 @@ watchglass keeps the last value all the same: a counter goes on from it, and HA 
 
 In the Energy dashboard, a gap counts no energy. While a counter's Value is unavailable, HA adds nothing for those hours; when it comes back, the rise since the last value HA had is added in the hour it comes back.
 
-Delete a watch and its device goes from HA too. A watch renamed in `config.yaml` is a new device with new entity IDs, so automations that used the old ones need the new ones; the old device goes away when watchglass starts again. If HA is stopped or away from the broker at that moment, the device goes when HA is back, as long as watchglass is still running then. A device left behind anyway can be deleted from its page in HA.
+Delete a watch and its device goes from HA too. A watch renamed in `config.yaml` is a new device with new entity IDs, so automations that used the old ones need the new ones; the old device goes away when watchglass starts again. If HA is stopped or away from the broker at that moment, the device goes when HA is back, as long as watchglass is still running then. A device left behind anyway can be deleted from its page in HA. If the broker lost its retained messages while watchglass was stopped (a broker without persistence that restarted), watchglass can't see a device it no longer has a watch for: the device stays in HA, and can go on showing its last value as current, until you delete it there.
 
 ### Readings that don't flap
 
@@ -75,7 +75,7 @@ The Reading entity only changes when a reading has held for `confirm` polls in a
 
 ### Units and device classes
 
-Give a `numeric` or `value` watch a unit and a device class and HA treats the Value as a proper measurement, with long-term statistics. They're under **Home Assistant** on the watch's page, or in `config.yaml`:
+Give a `numeric` or `value` watch a unit and a device class and HA shows the Value with its unit and, where the class allows, in another unit you pick. HA keeps long-term statistics for every Value, with or without them. The unit and the class are under **Home Assistant** on the watch's page, or in `config.yaml`:
 
 ```yaml
 watches:

@@ -1,8 +1,6 @@
 module github.com/darrenhuai/watchglass
 
-go 1.27.0
-
-toolchain go1.27.4
+go 1.27.4
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.1

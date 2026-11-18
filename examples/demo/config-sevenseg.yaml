@@ -1,4 +1,4 @@
-# watchglass demo rig config — watches the fake seven-segment display
+# watchglass demo rig config: watches the fake seven-segment display
 # (fakecam.py --frames sevenseg) with the built-in
 # decoder, no tesseract needed.
 # Run: go run ./cmd/watchglass -config examples/demo/config-sevenseg.yaml -db demo.db -listen 127.0.0.1:8123
@@ -15,7 +15,7 @@ watches:
       type: numeric
       pattern: "([0-9.]+)"
       op: gt
-      threshold: 25   # frames read 23.5 .. 25.3, so this fires on the last two
+      threshold: 25   # frames read 23.5 .. 25.3, so this fires on the last one
       confirm: 1
       cooldown: 30s
     notify: []
