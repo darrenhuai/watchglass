@@ -84,16 +84,21 @@ func waitText(d time.Duration) string {
 }
 
 // clock is the time the sender goroutine reads and waits on. Tests swap
-// in internal/fakeclock.
+// in internal/fakeclock. AfterAt waits for a time rather than for a
+// span: the sender's next try is a time, and reading Now and then waiting
+// the difference would let a test's fake clock move in between and push
+// the try past it.
 type clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
+	AfterAt(t time.Time) <-chan time.Time
 }
 
 type realClock struct{}
 
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+func (realClock) AfterAt(t time.Time) <-chan time.Time   { return time.After(time.Until(t)) }
 
 // condMet is trigger.State.Stable's value while an ocr_match or numeric
 // watch's condition holds (the trigger package's cond:true key).
@@ -572,7 +577,7 @@ func (r *Runner) sendLoop(ctx context.Context, box <-chan alert) {
 		if next, ok := s.nextDue(); !ok {
 			due, dueAt = nil, time.Time{}
 		} else if !next.Equal(dueAt) {
-			due, dueAt = r.clock.After(next.Sub(r.clock.Now())), next
+			due, dueAt = r.clock.AfterAt(next), next
 		}
 		select {
 		case a, ok := <-box:
