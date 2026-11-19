@@ -1219,7 +1219,7 @@ select.needs-engine option { color: var(--text); }
    saved watch that didn't restart, a failed delete). Same header block as
    the detail page, a statement of where things stand, the reason in plain
    words, the raw chain behind a disclosure, and the way out as buttons. */
-.error-head h1 { margin-top: 10px; }
+.error-head h1 { margin-top: 10px; min-width: 0; overflow-wrap: anywhere; }
 .error-panel { max-width: 640px; border-color: var(--red-a30); }
 .error-message {
   display: flex;

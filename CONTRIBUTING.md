@@ -16,7 +16,7 @@ Security problems: see [docs/security.md](docs/security.md#reporting-a-security-
 
 ## Develop
 
-You need Go 1.27 or newer. ffmpeg and tesseract are optional; the tests that need them skip when they're missing.
+You need Go 1.27 or newer. A Go older than the one `go.mod` asks for downloads that Go and builds with it, unless `GOTOOLCHAIN` is `local`, where it stops and says which Go it needs. ffmpeg and tesseract are optional; the tests that need them skip when they're missing.
 
 ```bash
 git clone https://github.com/darrenhuai/watchglass && cd watchglass

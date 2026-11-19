@@ -4,9 +4,10 @@
 # filled in by BuildKit; under a plain single-platform build they're empty
 # and Go falls back to the host, which is the same result.
 FROM --platform=$BUILDPLATFORM golang:1.27 AS build
-# The golang image sets GOTOOLCHAIN=local, which ignores go.mod's toolchain
-# line. auto honours it, so the image's binary is built with at least the
-# patched Go the release archives are, even from an older 1.27 image.
+# The golang image sets GOTOOLCHAIN=local, which stops when go.mod's go line
+# asks for a newer Go than the image has. auto downloads that Go instead, so
+# the image's binary is built with at least the patched Go the release
+# archives are, even from an older 1.27 image.
 ENV GOTOOLCHAIN=auto
 ARG TARGETOS
 ARG TARGETARCH
