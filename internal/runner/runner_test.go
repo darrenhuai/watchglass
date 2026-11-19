@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -375,7 +376,7 @@ func TestTickChanged(t *testing.T) {
 }
 
 func TestHealthNotifiesOnDownAndRecovery(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	notifier := &fakeNotifier{}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 2
@@ -405,7 +406,7 @@ func TestHealthNotifiesOnDownAndRecovery(t *testing.T) {
 	if len(notifier.sent) != 1 {
 		t.Errorf("already-down must not re-notify, got %v", notifier.sent)
 	}
-	failing.fail = false
+	failing.fail.Store(false)
 	if _, err := r.Tick(ctx); err != nil {
 		t.Fatalf("recovered grab: %v", err)
 	}
@@ -442,13 +443,21 @@ func TestTickReturnsEvaluatedEvent(t *testing.T) {
 	}
 }
 
-// flakySource fails on demand so health transitions can be driven.
+// flakySource fails on demand so health transitions can be driven. fail
+// is atomic: a test may flip it while Run polls on another goroutine.
 type flakySource struct {
-	fail bool
+	fail atomic.Bool
+}
+
+// newFlakySource is a flakySource that fails from the start or not.
+func newFlakySource(fail bool) *flakySource {
+	f := &flakySource{}
+	f.fail.Store(fail)
+	return f
 }
 
 func (f *flakySource) Grab(ctx context.Context) (image.Image, error) {
-	if f.fail {
+	if f.fail.Load() {
 		return nil, errors.New("connection refused")
 	}
 	return flat(10, 10, 128), nil
@@ -571,7 +580,7 @@ func TestOCRFailureCountsTowardHealth(t *testing.T) {
 // one "healthy" — on the first poll that produces a reading — and nothing
 // while the source is still failing.
 func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	notifier := &fakeNotifier{}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 2
@@ -589,7 +598,7 @@ func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
 	if len(events) != 0 || len(notifier.sent) != 0 {
 		t.Fatalf("still-dead source after SeedDown must stay silent, got events=%+v sent=%v", events, notifier.sent)
 	}
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(ctx)
 	if len(events) != 1 || events[0].State != "healthy" {
 		t.Fatalf("first reading after SeedDown should emit healthy, got %+v", events)
@@ -600,7 +609,7 @@ func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
 }
 
 func TestOnHealthHookFires(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 1
 	r, err := New(w, failing, nil, nil, nil, t.Logf)
@@ -611,7 +620,7 @@ func TestOnHealthHookFires(t *testing.T) {
 	r.OnHealth = func(hev health.Event) { events = append(events, hev) }
 	ctx := context.Background()
 	r.Tick(ctx) // failure 1 -> down
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(ctx) // success -> healthy
 	if len(events) != 2 || events[0].State != "down" || events[1].State != "healthy" {
 		t.Errorf("health hook events = %+v", events)
@@ -696,7 +705,7 @@ func TestDeliveryWithoutNotifierIsSkipped(t *testing.T) {
 
 // Health alerts are reported too, as "down" and "recovered".
 func TestHealthAlertsAreReported(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	n := &errNotifier{err: errors.New("status 500")}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 1
@@ -708,7 +717,7 @@ func TestHealthAlertsAreReported(t *testing.T) {
 	r.OnDelivery = func(d Delivery) { got = append(got, d) }
 	r.Tick(context.Background())
 	n.err = nil
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(context.Background())
 	if len(got) != 2 || got[0].Kind != "down" || got[0].OK || got[0].Err != "status 500" || got[1].Kind != "recovered" || !got[1].OK {
 		t.Errorf("reports = %+v", got)

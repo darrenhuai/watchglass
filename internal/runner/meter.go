@@ -165,7 +165,7 @@ func (r *Runner) restoreCounter() {
 		// A rise held as too fast before the restart: a run that starts
 		// with about that value is held again, and keeps its since. The
 		// pace is per interval: a Save that changed the interval scales it.
-		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace, Seen: c.Held.Seen}
+		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace, Seen: c.Held.Seen, First: c.Held.First}
 		if c.Held.Per > 0 && c.Held.Per != r.baseIvl {
 			h.Pace *= float64(r.baseIvl) / float64(c.Held.Per)
 		}
@@ -177,7 +177,7 @@ func (r *Runner) restoreCounter() {
 			// Home Assistant's Problem stays on while the median fills
 			// again; the first reading held or published takes over.
 			r.meter.status.Held = &trigger.Hold{Value: h.Value, Last: c.Last, MaxRise: w.MaxRise, Need: w.RiseConfirm(),
-				TooFast: true, OneReading: h.OneReading, Over: h.Over, Resumed: true}
+				TooFast: true, OneReading: h.OneReading, Over: h.Over, Resumed: true, First: c.Held.First}
 			r.meter.status.HeldSince, r.meter.heldRestored = c.Held.Since, true
 		}
 	}
@@ -489,7 +489,7 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 	}
 	sh := r.meter.savedHeld
 	if !r.meter.hasSavedHeld || math.Abs(held.Value-sh.Value) > r.watch.MaxRise ||
-		held.OneReading != sh.OneReading || held.At.Sub(sh.At) >= counterRefresh {
+		held.OneReading != sh.OneReading || held.First != sh.First || held.At.Sub(sh.At) >= counterRefresh {
 		since := r.meter.tooFastSince
 		if since.IsZero() {
 			since = at
@@ -503,7 +503,7 @@ func (r *Runner) noteValue(ev trigger.Event, at time.Time) {
 // with it (CounterHeld.Seen). It runs on the poll goroutine.
 func (r *Runner) saveHeld(held trigger.HeldRise, since, seen time.Time) {
 	err := r.store.SaveCounterHeld(r.watch.Name, history.CounterHeld{
-		Value: held.Value, At: held.At, Since: since, OneReading: held.OneReading, Over: held.Over, Pace: held.Pace, Per: r.baseIvl, Seen: seen})
+		Value: held.Value, At: held.At, Since: since, OneReading: held.OneReading, Over: held.Over, Pace: held.Pace, Per: r.baseIvl, Seen: seen, First: held.First})
 	if err != nil {
 		r.logf("watch %s: save counter: %v", r.watch.Name, err)
 		return
@@ -542,6 +542,10 @@ func (r *Runner) logHold(h trigger.Hold) {
 		r.logf("watch %s: held back %s: it is lower than the last value %s, and a counter never goes down. If the meter was replaced, accept the new value on the watch page", r.watch.Name, num(h.Value), num(h.Last))
 		return
 	}
+	if h.TooFast && RiseMoved(h) {
+		r.logf("watch %s: held back %s: it is more than max_rise %s above the last value %s, and it first jumped to %s %s, faster than a meter climbs, so it isn't published however often it is read. If the meter really shows it, accept it on the watch page", r.watch.Name, num(h.Value), num(h.MaxRise), num(h.Last), num(h.First), RiseOver(h))
+		return
+	}
 	if h.TooFast {
 		r.logf("watch %s: held back %s: it is more than max_rise %s above the last value %s, and it rose %s %s, faster than a meter climbs, so it isn't published however often it is read. If the meter really shows it, accept it on the watch page", r.watch.Name, num(h.Value), num(h.MaxRise), num(h.Last), num(RiseOf(h)), RiseOver(h))
 		return
@@ -553,6 +557,14 @@ func (r *Runner) logHold(h trigger.Hold) {
 // difference of decimals reads as the display shows it (300, not
 // 300.00000000001).
 func RiseOf(h trigger.Hold) float64 { return math.Round((h.Value-h.Last)*1e6) / 1e6 }
+
+// RiseMoved reports whether a rise held as too fast has moved on more than
+// max_rise from the value it was first held at (a misread that follows the
+// meter up): RiseOf and RiseOver then no longer describe one jump, so a
+// sentence names the first value with RiseOver instead (Hold.First).
+func RiseMoved(h trigger.Hold) bool {
+	return h.TooFast && h.First != 0 && math.Abs(h.Value-h.First) > h.MaxRise
+}
 
 // RiseOver says what a too-fast rise was timed over, for a sentence:
 // "in one reading", or "in 12 min" since the last value was published.

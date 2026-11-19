@@ -3,12 +3,30 @@ package runner
 import (
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/history"
+	"github.com/darrenhuai/watchglass/internal/trigger"
 )
+
+// openQuickStore is openStore without a flush to disk after each write.
+// These tests poll a watch hundreds of times and restart it on the same
+// store in the same process, so nothing they check needs the flush, and
+// on Windows the flushes took most of the runner package's test time.
+func openQuickStore(t *testing.T) *history.Store {
+	t.Helper()
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "t.db"))
+	store, err := history.Open("file:" + path + "?_pragma=synchronous(off)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
+}
 
 // A rise held as too fast to be the meter stays held however it is
 // interrupted. House meter at 4815.1 kWh, polled every 30 s, confirm 3;
@@ -18,7 +36,7 @@ import (
 // and then the misread mis for hold, held as too fast all along.
 func holdRigAt(t *testing.T, maxRise float64, mis string, hold time.Duration) (*rig, config.Watch, *Runner) {
 	t.Helper()
-	store := openStore(t)
+	store := openQuickStore(t)
 	g := newRig(t, store)
 	g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 	w := meterWatch(3, maxRise)
@@ -267,7 +285,7 @@ func TestTooFastHoldOutlastsADarkSpell(t *testing.T) {
 func TestClimbingGhostHeldThroughADarkSpell(t *testing.T) {
 	for _, how := range []string{"none", "restart", "move-box"} {
 		t.Run(how, func(t *testing.T) {
-			store := openStore(t)
+			store := openQuickStore(t)
 			g := newRig(t, store)
 			g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 			w := meterWatch(3, 5)
@@ -350,7 +368,7 @@ func TestTooFastHoldEndsAfterALongStop(t *testing.T) {
 func TestRealMeterFollowsAfterAHeldMisread(t *testing.T) {
 	for _, how := range []string{"restart", "low frame", "garbled frame"} {
 		t.Run(how, func(t *testing.T) {
-			store := openStore(t)
+			store := openQuickStore(t)
 			g := newRig(t, store)
 			g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 			w := meterWatch(3, 2)
@@ -406,7 +424,7 @@ func TestMeterClimbingToAHeldMisreadIsFollowed(t *testing.T) {
 	for _, stop := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute} {
 		for _, after := range []string{"real", "misread"} {
 			t.Run(fmt.Sprintf("stop %v/%s", stop, after), func(t *testing.T) {
-				store := openStore(t)
+				store := openQuickStore(t)
 				g := newRig(t, store)
 				g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 				w := meterWatch(3, 5)
@@ -521,7 +539,7 @@ func TestTooFastHoldShownFromTheStart(t *testing.T) {
 // one reads 12.4, held as lower than the last value until it is accepted.
 func lowerRig(t *testing.T) (*rig, config.Watch, *Runner) {
 	t.Helper()
-	store := openStore(t)
+	store := openQuickStore(t)
 	g := newRig(t, store)
 	g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 	w := meterWatch(3, 5)
@@ -618,7 +636,7 @@ func TestHeldPaceKeepsItsInterval(t *testing.T) {
 	for _, ni := range []time.Duration{10 * time.Second, time.Minute} {
 		for _, after := range []string{"real", "misread"} {
 			t.Run(fmt.Sprintf("%v/%s", ni, after), func(t *testing.T) {
-				store := openStore(t)
+				store := openQuickStore(t)
 				g := newRig(t, store)
 				g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
 				w := meterWatch(3, 5)
@@ -668,5 +686,274 @@ func TestHeldPaceKeepsItsInterval(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// pacer polls a watch the way Run does: after each poll it waits what
+// NextInterval gives for pollChanged, from interval up to max_interval.
+type pacer struct {
+	base, max, gap time.Duration
+	last           string
+}
+
+func newPacer(w config.Watch) *pacer {
+	b := time.Duration(w.Interval)
+	return &pacer{base: b, max: time.Duration(w.MaxInterval), gap: b}
+}
+
+// poll shows text for one poll at g.now, then moves g.now on to when the
+// next poll is due.
+func (p *pacer) poll(g *rig, r *Runner, text string) trigger.Event {
+	ev := g.show(r, text, 1)
+	p.gap = NextInterval(p.base, p.max, p.gap, r.pollChanged(ev, nil, p.last))
+	p.last = ev.Reading
+	g.now = g.now.Add(p.gap)
+	return ev
+}
+
+// A counter with max_interval keeps a rise held as too fast through a
+// short restart, Save or "Move the box with it", wherever it lands. The
+// docs' house setup with max_interval; a +100 misread is held over an
+// idle meter, then stays on the display (or the display goes dark) for
+// 30 min, polled as Run polls; watchglass is stopped at a moment that was
+// late in a backed-off wait and started again. Before, the polls backed
+// off to max_interval while the reading didn't change, and the stop was
+// timed from the last poll: a 20 s restart 10 min into a 15 min wait
+// counted as a stop of more than 10 min, the hold carried nothing on, and
+// the misread was published (+100 kWh in the Energy dashboard).
+func TestTooFastHoldKeptWithMaxInterval(t *testing.T) {
+	for _, c := range []struct {
+		maxIvl, since, stop time.Duration
+		dark                bool
+		how                 string
+	}{
+		{15 * time.Minute, 10*time.Minute + 40*time.Second, 20 * time.Second, false, "restart"},
+		{15 * time.Minute, 10*time.Minute + 40*time.Second, 20 * time.Second, true, "restart"},
+		{15 * time.Minute, 12 * time.Minute, 20 * time.Second, false, "move-box"},
+		{10 * time.Minute, 9*time.Minute + 50*time.Second, 20 * time.Second, false, "restart"},
+		{5 * time.Minute, 4*time.Minute + 50*time.Second, 6 * time.Minute, false, "restart"},
+	} {
+		t.Run(fmt.Sprintf("max_interval %v, dark %v, stopped %v after a poll for %v, %s", c.maxIvl, c.dark, c.since, c.stop, c.how), func(t *testing.T) {
+			t.Parallel() // each row has its own store and rig
+			store := openQuickStore(t)
+			g := newRig(t, store)
+			g.now = time.Date(2026, 11, 12, 1, 0, 0, 0, time.Local)
+			w := meterWatch(3, 5)
+			w.Interval = config.Duration(30 * time.Second)
+			w.MaxInterval = config.Duration(c.maxIvl)
+			r := g.start(w)
+			p := newPacer(w)
+			for i := 0; i < 12; i++ {
+				p.poll(g, r, fmt.Sprintf("%.1f", 4813.9+0.1*float64(i)))
+			}
+			text := "4915.1"
+			for i := 0; i < 6; i++ {
+				p.poll(g, r, text)
+			}
+			if st := r.Value(); st.Held == nil || !st.Held.TooFast {
+				t.Fatalf("the misread isn't held as too fast: %+v", st.Held)
+			}
+			since := r.Value().HeldSince
+			if c.dark {
+				text = ""
+			}
+			for start := g.now; g.now.Sub(start) < 30*time.Minute; {
+				if ev := p.poll(g, r, text); ev.HasValue && ev.Value > 4820 {
+					t.Fatalf("the misread was published during the hold")
+				}
+			}
+			// Stopped c.since after the latest poll; polls due before then run.
+			kill := g.now.Add(-p.gap).Add(c.since)
+			for !g.now.After(kill) {
+				p.poll(g, r, text)
+			}
+			g.now = kill.Add(c.stop)
+			w, r = restartAs(t, g, w, c.how)
+			p = newPacer(w)
+			pub := 0
+			for i := 0; i < 10; i++ {
+				if ev := p.poll(g, r, "4915.1"); ev.HasValue && ev.Value > 4820 {
+					pub++
+				}
+			}
+			st := r.Value()
+			if pub > 0 || st.Held == nil || !st.Held.TooFast || st.Last > 4815 {
+				t.Fatalf("after the %s the misread was published %d times, or isn't held for an accept: last %v, held %+v", c.how, pub, st.Last, st.Held)
+			}
+			if st.HeldSince.Unix() != since.Unix() {
+				t.Errorf("the hold's since moved from %v to %v", since, st.HeldSince)
+			}
+			if rp, _ := r.LastReport(); !rp.Problem {
+				t.Errorf("Problem is off while the misread is held: %+v", rp)
+			}
+			if err := r.AcceptRise(4915.1); err != nil {
+				t.Errorf("Accept isn't offered: %v", err)
+			}
+		})
+	}
+}
+
+// A counter with max_rise polls at interval whatever max_interval says;
+// one without it still backs off. With the backoff, an idle meter's polls
+// slowed to 15 min, the rise limit allowed max_rise for every interval of
+// the wait, and a +100 misread read after it wasn't too fast: five
+// agreeing readings published it.
+func TestCounterWithRiseLimitDoesntBackOff(t *testing.T) {
+	for _, maxRise := range []float64{5, 0} {
+		t.Run(fmt.Sprintf("max_rise %v", maxRise), func(t *testing.T) {
+			t.Parallel() // each row has its own store and rig
+			store := openQuickStore(t)
+			g := newRig(t, store)
+			g.now = time.Date(2026, 11, 12, 1, 0, 0, 0, time.Local)
+			w := meterWatch(3, maxRise)
+			w.Interval = config.Duration(30 * time.Second)
+			w.MaxInterval = config.Duration(15 * time.Minute)
+			r := g.start(w)
+			p := newPacer(w)
+			longest := time.Duration(0)
+			for start := g.now; g.now.Sub(start) < time.Hour; {
+				p.poll(g, r, "4815.1")
+				longest = max(longest, p.gap)
+			}
+			if maxRise == 0 {
+				if longest != 15*time.Minute {
+					t.Errorf("without max_rise the polls backed off to %v, want 15m", longest)
+				}
+				return
+			}
+			if longest != 30*time.Second {
+				t.Errorf("with max_rise the polls backed off to %v", longest)
+			}
+			pub := 0
+			for i := 0; i < 8; i++ {
+				if ev := p.poll(g, r, "4915.1"); ev.HasValue && ev.Value > 4820 {
+					pub++
+				}
+			}
+			if st := r.Value(); pub > 0 || st.Held == nil || !st.Held.TooFast {
+				t.Errorf("a +100 misread after an idle hour was published %d times, or isn't held as too fast: last %v, held %+v", pub, st.Last, st.Held)
+			}
+		})
+	}
+}
+
+// A misread +30 that follows the meter up is held through a night of a
+// dark display, with or without a restart or "Move the box with it" as
+// the night begins, though the house uses half as much at night as in the
+// evening; the real meter is followed when it shows in the morning. A 5
+// min interval keeps the night to 96 polls. Before, the hold's evening
+// pace was projected over the whole night and the misread landed where it
+// put the meter: it was taken for the meter and published.
+func TestTrackingMisreadHeldThroughANightInTheStore(t *testing.T) {
+	for _, how := range []string{"none", "restart", "move-box"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel() // each row has its own store and rig
+			store := openQuickStore(t)
+			g := newRig(t, store)
+			g.now = time.Date(2026, 11, 12, 18, 0, 0, 0, time.Local)
+			w := meterWatch(3, 5)
+			w.Interval = config.Duration(5 * time.Minute)
+			r := g.start(w)
+			m := 4815.3
+			shown := func(f float64) float64 { return math.Floor(f*10+1e-9) / 10 }
+			// poll: the meter climbs pace, and the display shows it plus lead
+			// (nothing when dark); it reports whether a misread was published.
+			poll := func(pace, lead float64, dark bool) bool {
+				m += pace
+				g.now = g.now.Add(5 * time.Minute)
+				text := ""
+				if !dark {
+					text = strconv.FormatFloat(shown(m)+lead, 'f', 1, 64)
+				}
+				ev := g.show(r, text, 1)
+				return ev.HasValue && ev.Value > shown(m)+5
+			}
+			for i := 0; i < 20; i++ {
+				poll(0.5, 0, false) // 6 kW
+			}
+			for i := 0; i < 12; i++ {
+				if poll(0.5, 30, false) {
+					t.Fatal("the misread was published in the evening")
+				}
+			}
+			st := r.Value()
+			if st.Held == nil || !st.Held.TooFast {
+				t.Fatalf("the misread isn't held as too fast: %+v", st.Held)
+			}
+			since := st.HeldSince
+			if how != "none" {
+				g.now = g.now.Add(30 * time.Second)
+				w, r = restartAs(t, g, w, how)
+			}
+			for i := 0; i < 96; i++ {
+				poll(0.25, 0, true) // 3 kW, 8 h dark
+			}
+			for i := 0; i < 10; i++ {
+				if poll(0.5, 30, false) {
+					t.Fatalf("the misread was published after the night: counter %v, meter %v", r.Value().Last, shown(m))
+				}
+			}
+			st = r.Value()
+			if st.Held == nil || !st.Held.TooFast || st.HeldSince.Unix() != since.Unix() {
+				t.Fatalf("the misread isn't held as too fast for an accept: last %v, held %+v since %v (was %v)", st.Last, st.Held, st.HeldSince, since)
+			}
+			if rp, _ := r.LastReport(); !rp.Problem {
+				t.Errorf("Problem is off while the misread is held: %+v", rp)
+			}
+			for i := 0; i < 12; i++ {
+				poll(0.5, 0, false)
+			}
+			if st := r.Value(); st.Held != nil || math.Abs(st.Last-shown(m)) > 3 {
+				t.Errorf("the real meter isn't followed after the misread: last %v, meter %v, held %+v", st.Last, shown(m), st.Held)
+			}
+		})
+	}
+}
+
+// The hold keeps the value it began with, across a restart too, so the log
+// and the watch page can say what jumped in one reading once a misread
+// that follows the meter has moved the held value on from it.
+func TestHeldRiseKeepsItsFirstValue(t *testing.T) {
+	store := openQuickStore(t)
+	g := newRig(t, store)
+	g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
+	w := meterWatch(3, 5)
+	w.Interval = config.Duration(30 * time.Second)
+	r := g.start(w)
+	v := 4800.0
+	read := func(s float64) {
+		g.now = g.now.Add(30 * time.Second)
+		g.show(r, strconv.FormatFloat(s, 'f', 0, 64), 1)
+	}
+	for i := 0; i < 12; i++ {
+		v += 4
+		read(v)
+	}
+	var first float64
+	for i := 0; i < 20; i++ {
+		v += 4
+		read(v + 100)
+		if st := r.Value(); first == 0 && st.Held != nil && st.Held.TooFast {
+			first = st.Held.Value
+		}
+	}
+	st := r.Value()
+	if first == 0 || st.Held == nil || st.Held.First != first || !RiseMoved(*st.Held) {
+		t.Fatalf("the hold doesn't keep its first value %v: %+v", first, st.Held)
+	}
+	g.now = g.now.Add(30 * time.Second)
+	r = g.start(w)
+	if st := r.Value(); st.Held == nil || st.Held.First != first {
+		t.Fatalf("after a restart the hold lost its first value %v: %+v", first, st.Held)
+	}
+	for i := 0; i < 6; i++ {
+		v += 4
+		read(v + 100)
+	}
+	if st := r.Value(); st.Held == nil || st.Held.First != first {
+		t.Errorf("after a restart and more readings the first value isn't %v: %+v", first, st.Held)
+	}
+	if !g.logs.has(fmt.Sprintf("and it first jumped to %s in one reading, faster than a meter climbs", num(first))) {
+		t.Errorf("the log doesn't name the first jump after the restart: %q", g.logs.lines)
 	}
 }

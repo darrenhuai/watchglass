@@ -74,13 +74,19 @@ import (
 // at that pace since the last value published (meterReaches) is the
 // meter, not the misread: it neither carries the hold on nor agrees with
 // a run held as too fast (leavesHold). So a meter that climbs on to about
-// the held value during unreadable polls or a restart is followed, while
-// a misread that keeps its lead over the meter, or stays put while the
-// meter stops, is held. The hold ends when a value is published or
-// accepted. However long nothing was read while watchglass ran, a run
-// above the held value by what the misread could have climbed since
-// still carries the hold on, unless it is where the meter is; after
-// watchglass was stopped longer than heldResume, nothing does (timeStop).
+// the held value during unreadable polls or a short restart is followed,
+// while a misread that keeps its lead over the meter, or stays put while
+// the meter stops, is held. That only holds for heldResume after the
+// rise was last held: over a longer dark spell the meter's pace changes
+// (it slows down for the night), and a misread that kept its lead lands
+// where the old pace puts the meter. So however long nothing was read
+// while watchglass ran, a run from maxRise below the held value up to
+// what the misread could have climbed since carries the hold on, the
+// real meter's too, until someone accepts it. A restart, a Save or "Move
+// the box with it" puts the held run back too (RestoreCounterHeld), so
+// the readings after it are judged as they would have been without it.
+// The hold ends when a value is published or accepted. After watchglass
+// was stopped longer than heldResume, nothing carries it on (timeStop).
 
 // Hold says why a counter's value was held back, for the log and the
 // watch page.
@@ -106,6 +112,10 @@ type Hold struct {
 	// frame or a restart (HeldRise), and OneReading and Over are that
 	// hold's.
 	Resumed bool
+	// First is the value this too-fast hold began with, the one OneReading
+	// and Over describe; Value moves on from it when a misread follows the
+	// meter up.
+	First float64
 }
 
 // HeldRise is a rise a counter holds as too fast to be the meter: the
@@ -125,14 +135,27 @@ type HeldRise struct {
 	// not, as the runner saved it (zero: At). RestoreCounterHeld times the
 	// stop from it.
 	Seen time.Time
+	// First is the value first held in this hold, which OneReading and
+	// Over describe: a misread that follows the meter up moves Value on
+	// from it (zero: Value).
+	First float64
 }
 
-// heldResume bounds two things. Within a run that never broke, leavesHold
-// tells the meter from the misread only this long after the rise was last
-// held as too fast. A hold put back after watchglass was stopped longer than this
-// (heldStopped) carries on no run at all (resumes): the time it was off
-// counts as time the meter could have climbed in. A watch polled less
-// often than every heldResume/3 gets three intervals.
+// firstOf is h.First, or Value for a hold saved without it.
+func (h HeldRise) firstOf() float64 {
+	if h.First == 0 {
+		return h.Value
+	}
+	return h.First
+}
+
+// heldResume bounds three things. leavesHold and resumes tell the meter
+// from the misread (meterReaches) only this long after the rise was last
+// held as too fast; later, a reading in the hold's band is held. A hold
+// put back after watchglass was stopped longer than this (heldStopped)
+// carries on no run at all (resumes): the time it was off counts as time
+// the meter could have climbed in. A watch polled less often than every
+// heldResume/3 gets three intervals.
 const heldResume = 10 * time.Minute
 
 type counterGate struct {
@@ -176,12 +199,19 @@ type counterGate struct {
 	runPace   float64
 	runFrom   float64
 	runFromAt time.Time
-	// runResumed marks a run that carries on a hold (resumes). held is
-	// the rise last held as too fast (hasHeld), until a value is
-	// published or accepted.
+	// runResumed marks a run that carries on a hold (resumes), and
+	// runFirst is the value its hold began with (HeldRise.First; zero
+	// until the run is first held). held is the rise last held as too fast
+	// (hasHeld), until a value is published or accepted.
 	runResumed bool
-	held       HeldRise
-	hasHeld    bool
+	runFirst   float64
+	// runLong marks a run held as too fast that carries the hold across
+	// more than heldResume with nothing read (heldLong): the pace it keeps
+	// after that is the misread's own over a few readings, and can't tell
+	// the meter from it over the whole spell (leavesHold).
+	runLong bool
+	held    HeldRise
+	hasHeld bool
 	// heldStopped marks a hold put back after a stop longer than
 	// heldResume (RestoreCounterHeld), until a run is held again; and
 	// heldUntimed one whose stop isn't timed yet (timeStop).
@@ -202,6 +232,7 @@ const (
 // jump: run grows while readings over the limit agree with each other
 // (agrees) and starts again at anything else.
 func (c *counterGate) observe(v float64, now time.Time) {
+	c.timeStop(now)
 	step, fromOK := v-c.prev, c.prevOK
 	if !c.has || c.maxRise <= 0 || v-c.last <= c.maxRise {
 		c.run = 0
@@ -212,18 +243,21 @@ func (c *counterGate) observe(v float64, now time.Time) {
 		c.prev, c.prevOK, c.prevAt = v, ok, now
 		return
 	}
+	long := c.heldLong(now)
 	agreed := c.run > 0 && c.agrees(v) && !c.leavesHold(v, now)
 	if agreed {
 		c.run++
 		c.addPace(step)
+		c.runLong = c.runLong || long && c.runBad
 	} else {
 		c.run = 1
 		c.runBad, c.runOne, c.runOver = c.tooFast(v, now)
 		c.runPace, c.runFrom, c.runFromAt = c.trustedPace(), v, now
 		c.runResumed = c.resumes(v, now)
+		c.runFirst, c.runLong = 0, false
 		if c.runResumed {
 			c.runBad, c.runOne, c.runOver = true, c.held.OneReading, c.held.Over
-			c.runPace = c.held.Pace
+			c.runPace, c.runFirst, c.runLong = c.held.Pace, c.held.firstOf(), long
 		}
 	}
 	c.jump, c.jumpStep, c.jumpPaced = v, step, fromOK || agreed
@@ -272,10 +306,11 @@ func (c *counterGate) agrees(v float64) bool {
 // last held as too fast (held): it is no more than maxRise below the
 // held value, and above it by no more than agrees allows plus what the
 // misread can climb in the intervals since (its pace, and maxRise more),
-// so a misread that follows the meter up is still the same one; and it
-// isn't about where the meter has got to (meterReaches). A reading well
-// below the held value, or far above where the misread could be, or
-// where the meter is, is the real meter again, and is timed from the last
+// so a misread that follows the meter up is still the same one; and,
+// within heldResume of when it was last held, it isn't about where the
+// meter has got to (meterReaches). A reading well below the held value,
+// or far above where the misread could be, or (within heldResume) where
+// the meter is, is the real meter again, and is timed from the last
 // value published (tooFast); so is anything at all after a stop longer
 // than heldResume (heldStopped).
 func (c *counterGate) resumes(v float64, now time.Time) bool {
@@ -290,14 +325,18 @@ func (c *counterGate) resumes(v float64, now time.Time) bool {
 	}
 	// However long nothing was read (a dark display, a camera outage, a
 	// short restart in between), a misread that follows the meter up may
-	// have climbed with it, so the band grows with the time. Past
-	// heldResume a reading above the held value can be that misread or
-	// the real meter that climbed past it unseen, and nothing tells them
-	// apart but meterReaches: it is held until the meter is where its pace
-	// puts it, or someone accepts it.
+	// have climbed with it, so the band grows with the time.
 	ivls := math.Max(float64(gap)/float64(c.base), 0)
 	if d > monoBand*c.maxRise+(c.held.Pace+c.maxRise)*ivls {
 		return false
+	}
+	// Past heldResume a reading in the band can be that misread or the
+	// real meter that climbed to it unseen. The pace the hold kept can't
+	// tell them apart over so long: a meter that slowed down for the night
+	// lands short of where that pace puts it, just where a misread that
+	// kept its lead over it is. So it is held until someone accepts it.
+	if c.heldLong(now) {
+		return true
 	}
 	return !c.meterReaches(v, now)
 }
@@ -317,6 +356,11 @@ func (c *counterGate) timeStop(now time.Time) {
 	}
 	c.heldStopped = now.Sub(seen) > max(heldResume, 3*c.base)
 	c.heldUntimed = false
+	if c.heldStopped && c.runResumed {
+		// The run put back with the hold (RestoreCounterHeld) ends too:
+		// after a long stop the next reading is timed as any rise.
+		c.run, c.runBad, c.runResumed = 0, false, false
+	}
 }
 
 // meterReaches reports whether v, read now, is about where the real
@@ -352,10 +396,18 @@ func (c *counterGate) leavesHold(v float64, now time.Time) bool {
 	if !c.runBad || !c.hasHeld || c.base <= 0 || c.lastAt.IsZero() {
 		return false
 	}
-	if now.Sub(c.held.At) > max(heldResume, 3*c.base) {
+	if c.runLong || c.heldLong(now) {
 		return false
 	}
 	return c.meterReaches(v, now)
+}
+
+// heldLong reports whether the rise held as too fast was last held more
+// than heldResume (or three intervals) before now: nothing was read in
+// between that the pace the hold kept can still be told by (leavesHold,
+// resumes).
+func (c *counterGate) heldLong(now time.Time) bool {
+	return c.hasHeld && c.base > 0 && now.Sub(c.held.At) > max(heldResume, 3*c.base)
 }
 
 // heldPace is the pace a hold keeps (HeldRise.Pace): the meter's before
@@ -466,6 +518,16 @@ func (e *Evaluator) RestoreCounterHeld(h HeldRise) {
 	}
 	c.held, c.hasHeld = h, true
 	c.heldStopped, c.heldUntimed = false, true
+	// The run held as too fast carries on as if there had been no stop, so
+	// the first reading after it is judged by agrees and leavesHold as it
+	// would have been without one (timeStop ends it after a long stop).
+	// Without it, that reading went through resumes, which over a long dark
+	// spell took a misread for the meter. prev is the held value, not
+	// trusted: a step from nothing is no pace.
+	c.jump, c.run, c.runBad, c.runResumed, c.runLong = h.Value, 1, true, true, false
+	c.runOne, c.runOver, c.runPace, c.runFirst = h.OneReading, h.Over, h.Pace, h.firstOf()
+	c.runFrom, c.runFromAt, c.jumpStep, c.jumpPaced = h.Value, h.At, 0, false
+	c.prev, c.prevAt, c.prevOK = h.Value, h.At, false
 }
 
 // CounterPolled tells the counter the watch is polling now, whether the
@@ -548,13 +610,16 @@ func (c *counterGate) check(v float64, now time.Time) *Hold {
 	}
 	h := &Hold{Value: v, Last: c.last, Count: c.run, Need: c.need, MaxRise: c.maxRise}
 	if c.runBad {
-		h.TooFast, h.OneReading, h.Over, h.Resumed = true, c.runOne, c.runOver, c.runResumed
+		if c.runFirst == 0 {
+			c.runFirst = v
+		}
+		h.TooFast, h.OneReading, h.Over, h.Resumed, h.First = true, c.runOne, c.runOver, c.runResumed, c.runFirst
 		// Kept, so a run that starts again with about this value (after
 		// one odd frame, or a restart) is held too (resumes). lastAt
 		// stays the last publish: the misread may follow a meter that
 		// really climbs, and the real reading, when it shows again, is
 		// timed over all that time.
-		c.held, c.hasHeld = HeldRise{Value: v, At: now, OneReading: c.runOne, Over: c.runOver, Pace: c.heldPace()}, true
+		c.held, c.hasHeld = HeldRise{Value: v, At: now, OneReading: c.runOne, Over: c.runOver, Pace: c.heldPace(), First: c.runFirst}, true
 		c.heldStopped, c.heldUntimed = false, false
 	}
 	return h

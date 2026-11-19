@@ -5,6 +5,8 @@ package trigger
 // it enough for a real climb, and no more than that for a misread.
 
 import (
+	"fmt"
+	"math"
 	"testing"
 	"time"
 )
@@ -526,6 +528,226 @@ func TestClimbingGhostHeldThroughALongDarkSpell(t *testing.T) {
 			if m.last < v-5 || m.last > v {
 				t.Errorf("%s, %s: the real meter isn't followed after the ghost: counter %v, meter %v", c.name, before, m.last, v)
 			}
+		}
+	}
+}
+
+// nightGhost is the docs' house setup (30 s, max_rise 5, confirm 3,
+// tenths shown): the meter climbs pe a poll for 40 polls, then a +lead
+// misread that follows it up is read for 60 polls and held as too fast;
+// then a 30 s restart or not, dark polls while the meter climbs pn a poll,
+// and the misread again for 20 polls at pe. It returns how often the
+// misread was published.
+func nightGhost(t *testing.T, pe, pn, lead float64, dark int, restart bool) (pub int, m *meterSim, v float64) {
+	t.Helper()
+	m = newMeterSim(t, 3, 5, 30*time.Second)
+	shown := func(f float64) float64 { return math.Floor(f*10+1e-9) / 10 }
+	text := func(f float64) string { return fmt.Sprintf("%08.1f", shown(f)) }
+	v = 4815.3
+	for k := 0; k < 40; k++ {
+		v += pe
+		m.read(text(v))
+	}
+	for k := 0; k < 60; k++ {
+		v += pe
+		m.read(text(shown(v) + lead))
+	}
+	if _, ok := m.e.CounterHeld(); !ok {
+		t.Fatal("the misread isn't held as too fast")
+	}
+	if restart {
+		m.restartHeld(30 * time.Second)
+	}
+	for k := 0; k < dark; k++ {
+		v += pn
+		m.e.CounterPolled()
+		m.read("")
+	}
+	for k := 0; k < 20; k++ {
+		v += pe
+		m.e.CounterPolled()
+		if ev := m.read(text(shown(v) + lead)); ev.HasValue && ev.Value > shown(v)+2 {
+			pub++
+		}
+	}
+	return pub, m, v
+}
+
+// A misread that follows the meter up is held through a night of a dark
+// display, with or without a restart as the night begins, when the house
+// uses less at night than in the evening. Before, the hold's evening pace
+// was projected over the whole night: a +30 misread over a meter that
+// slowed down landed where that pace put the meter, so it was taken for
+// the meter and published (16 times; +30 kWh in the Energy dashboard).
+// Without a restart it took a night at half the evening's pace; with one,
+// any slower night did, as the restart started the held run again.
+func TestTrackingMisreadHeldThroughANight(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pe, pn float64
+	}{
+		{"3 kW evening, 0.3 kW night", 0.025, 0.0025},
+		{"6 kW evening, 3 kW night", 0.05, 0.025},
+		{"7 kW evening, 3.5 kW night", 7.0 / 120, 3.5 / 120},
+	} {
+		for _, restart := range []bool{false, true} {
+			pub, m, v := nightGhost(t, c.pe, c.pn, 30, 960, restart)
+			if _, ok := m.e.CounterHeld(); pub > 0 || !ok {
+				t.Errorf("%s, 8 h dark, restart %v: the misread was published %d times (held %v), counter %v, meter %v", c.name, restart, pub, ok, m.last, v)
+			}
+		}
+	}
+}
+
+// The same at paces the matrices of the final check found: a misread that
+// follows a fast meter, the meter slowing down in the dark. After the dark
+// the held run's pace was worked out again from the misread's own steps
+// and projected back over the whole spell, so after a few readings the
+// misread was taken for the meter. A run that carried the hold across more
+// than 10 min with nothing read now never leaves it by the pace.
+func TestTrackingMisreadHeldWhenTheMeterSlows(t *testing.T) {
+	for _, c := range []struct {
+		p, q, x float64
+		dark    int
+	}{{1, 0.5, 30, 200}, {1, 0.5, 100, 200}, {0.5, 0.05, 30, 700}, {1, 0.05, 30, 700}, {4, 2, 50, 21}} {
+		for _, restart := range []bool{false, true} {
+			m := newMeterSim(t, 3, 5, 30*time.Second)
+			v := 4800.0
+			for k := 0; k < 20; k++ {
+				v += c.p
+				m.read(num0(v))
+			}
+			for k := 0; k < 8; k++ {
+				v += c.p
+				m.read(num0(v + c.x))
+			}
+			if restart {
+				m.restartHeld(30 * time.Second)
+			}
+			for k := 0; k < c.dark; k++ {
+				v += c.q
+				m.e.CounterPolled()
+				m.read("??????")
+			}
+			pub := 0
+			for k := 0; k < 40; k++ {
+				v += c.q
+				m.e.CounterPolled()
+				if ev := m.read(num0(v + c.x)); ev.HasValue && ev.Value > v+6 {
+					pub++
+				}
+			}
+			if _, ok := m.e.CounterHeld(); pub > 0 || !ok {
+				t.Errorf("pace %v then %v, +%v, dark %d, restart %v: the misread was published %d times (held %v), counter %v, meter %v", c.p, c.q, c.x, c.dark, restart, pub, ok, m.last, v)
+			}
+		}
+	}
+}
+
+// The cost, as the docs give it: a misread +30 that follows the meter up
+// is held, and the meter climbs to and past the held value in the dark at
+// the pace it kept. Read again less than 10 min after the hold, the meter
+// is followed on its own, where its pace puts it; after a longer dark
+// spell nothing tells it from the misread, so it is held as too fast until
+// it is accepted, and followed after that.
+func TestRealMeterAfterALongDarkSpellWaitsForAccept(t *testing.T) {
+	for _, c := range []struct {
+		dark   int
+		follow bool
+	}{{16, true}, {40, false}, {200, false}} {
+		for _, restart := range []bool{false, true} {
+			m := newMeterSim(t, 3, 5, 30*time.Second)
+			v := 4800.0
+			for k := 0; k < 20; k++ {
+				v += 4
+				m.read(num0(v))
+			}
+			for k := 0; k < 6; k++ {
+				v += 4
+				m.read(num0(v + 30))
+			}
+			if restart {
+				m.restartHeld(30 * time.Second)
+			}
+			for k := 0; k < c.dark; k++ {
+				v += 4
+				m.e.CounterPolled()
+				m.read("??????")
+			}
+			for k := 0; k < 20; k++ {
+				v += 4
+				m.e.CounterPolled()
+				m.read(num0(v))
+			}
+			h, held := m.e.CounterHeld()
+			followed := m.last >= v-12 && m.last <= v
+			if followed != c.follow || held == c.follow {
+				t.Errorf("dark %d, restart %v: followed %v (counter %v, meter %v), held as too fast %v; want followed %v", c.dark, restart, followed, m.last, v, held, c.follow)
+				continue
+			}
+			if c.follow {
+				continue
+			}
+			if !m.e.AcceptRise(h.Value) {
+				t.Errorf("dark %d, restart %v: the held %v can't be accepted", c.dark, restart, h.Value)
+			}
+			for k := 0; k < 10; k++ {
+				v += 4
+				m.e.CounterPolled()
+				m.read(num0(v))
+			}
+			if m.last < v-12 || m.last > v {
+				t.Errorf("dark %d, restart %v: after Accept the counter doesn't follow: counter %v, meter %v", c.dark, restart, m.last, v)
+			}
+		}
+	}
+}
+
+// A restart puts the held run back with the hold, but the held value is
+// not a trusted reading: the first step after the restart is no pace.
+// With the run put back and prev left at zero, the first misread read
+// after a restart made a pace of about 4800 a poll, and a +1000 misread
+// a few readings later agreed with it and was published.
+func TestRestoredHoldGivesNoPace(t *testing.T) {
+	for _, dark := range []int{0, 1, 2} {
+		m := newMeterSim(t, 3, 5, 30*time.Second)
+		text := func(f float64) string { return fmt.Sprintf("%08.1f", math.Floor(f*10+1e-9)/10) }
+		v := 4815.3
+		for k := 0; k < 40; k++ {
+			v += 0.025
+			m.read(text(v))
+		}
+		for k := 0; k < 30; k++ {
+			v += 0.025
+			m.read(text(v + 30))
+		}
+		m.restartHeld(30 * time.Second)
+		v += 0.025
+		m.e.CounterPolled()
+		m.read(text(v + 30))
+		if p := m.e.counter.paceOf(); p > 1 {
+			t.Errorf("dark %d: the first reading after the restart made a pace of %v", dark, p)
+		}
+		for k := 0; k < 3; k++ {
+			v += 0.025
+			m.e.CounterPolled()
+			m.read(text(v))
+		}
+		for k := 0; k < dark; k++ {
+			v += 0.025
+			m.e.CounterPolled()
+			m.read("")
+		}
+		pub := 0
+		for k := 0; k < 12; k++ {
+			v += 0.025
+			m.e.CounterPolled()
+			if ev := m.read(text(v + 1000)); ev.HasValue && ev.Value > v+500 {
+				pub++
+			}
+		}
+		if pub > 0 {
+			t.Errorf("dark %d: a +1000 misread after the restart was published %d times, counter %v", dark, pub, m.last)
 		}
 	}
 }

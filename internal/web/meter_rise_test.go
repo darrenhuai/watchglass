@@ -139,3 +139,30 @@ func TestLiveShowsHeldRiseAndAccepts(t *testing.T) {
 		t.Errorf("accept through ingress: %d, accepted %v", resp.StatusCode, accepted)
 	}
 }
+
+// A misread that follows the meter up moves the held value on from the
+// one first held: the text then says what jumped in one reading (or in
+// 12 min) instead of calling the whole rise one jump. Before, it said
+// "4374 kWh is 552 above the last value 3822 kWh in one reading" 18 min
+// into a hold whose jump was 104.
+func TestHoldTextNamesTheFirstJump(t *testing.T) {
+	for _, c := range []struct {
+		h    trigger.Hold
+		want string
+	}{
+		{trigger.Hold{Value: 3926, First: 3926, Last: 3822, MaxRise: 5, TooFast: true, OneReading: true},
+			"Held back: 3926 kWh is 104 above the last value 3822 kWh in one reading; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 3930, First: 3926, Last: 3822, MaxRise: 5, TooFast: true, OneReading: true},
+			"Held back: 3930 kWh is 108 above the last value 3822 kWh in one reading; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 3926, Last: 3822, MaxRise: 5, TooFast: true, OneReading: true},
+			"Held back: 3926 kWh is 104 above the last value 3822 kWh in one reading; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 4374, First: 3926, Last: 3822, MaxRise: 5, TooFast: true, OneReading: true},
+			"Held back: 4374 kWh is 552 above the last value 3822 kWh. It jumped to 3926 kWh in one reading, faster than a meter climbs; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 4374, First: 3926, Last: 3822, MaxRise: 5, TooFast: true, Over: 12 * time.Minute},
+			"Held back: 4374 kWh is 552 above the last value 3822 kWh. It jumped to 3926 kWh in 12 min, faster than a meter climbs; accept it if the meter really shows it."},
+	} {
+		if got := holdText(c.h, "kWh"); got != c.want {
+			t.Errorf("holdText(%+v)\n got %q\nwant %q", c.h, got, c.want)
+		}
+	}
+}
