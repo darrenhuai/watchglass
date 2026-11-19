@@ -528,8 +528,13 @@ func TestStoppedWatchglassLeavesTheDeviceToTheOther(t *testing.T) {
 		}
 		return clashText(t, a.p) == ""
 	})
-	if l := a.logs.matching(`the other watchglass with a watch named "house-meter" stopped`); len(l) != 1 {
+	// "Went offline" is what A saw: B's will, which the broker also sends
+	// when only the broker restarts. "Stopped" would claim more.
+	if l := a.logs.matching(`the other watchglass with a watch named "house-meter" went offline; sending`); len(l) != 1 {
 		t.Errorf("A's log: want one line about taking the device back; got %q", a.logs.matching("mqtt:"))
+	}
+	if l := a.logs.matching(`watch named "house-meter" stopped`); len(l) != 0 {
+		t.Errorf("A's log says B stopped, which it can't know: %q", l)
 	}
 	if l := a.logs.matching("no longer has"); len(l) != 0 {
 		t.Errorf("A says B dropped the watch, but B only stopped: %q", l)

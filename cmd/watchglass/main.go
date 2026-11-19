@@ -126,7 +126,7 @@ func run(o options) error {
 			fmt.Printf("watchglass is already running at %s; opening it.\n", url)
 			return openBrowser(url)
 		}
-		return listenError(o.listen, err)
+		return listenError(o.listen, o.demo, err)
 	}
 	defer ln.Close()
 

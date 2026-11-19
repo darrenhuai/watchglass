@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/darrenhuai/watchglass/internal/config"
@@ -254,11 +257,19 @@ func TestRunOnATakenPortFailsBeforeTouchingTheDemo(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Another program is already using "+listen) {
 		t.Fatalf("run = %v, want the port-taken explanation", err)
 	}
+	// The hint keeps -demo: without it, following it starts the user's
+	// own config.
+	if !strings.Contains(err.Error(), "start watchglass from a terminal on a free port with -demo -listen 127.0.0.1:") {
+		t.Errorf("run = %v, want the hint to keep -demo", err)
+	}
 	if raw, _ := os.ReadFile(d.dbPath); string(raw) != "running demo's history" {
 		t.Errorf("the demo was reset before the listen failed: %q", raw)
 	}
 }
 
+// The hint names the first of the next ten ports that binds, as the flag
+// to add rather than a command ("watchglass -listen ..." fails as typed
+// in PowerShell and in a Unix shell).
 func TestListenErrorSuggestsAFreePort(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -270,15 +281,59 @@ func TestListenErrorSuggestsAFreePort(t *testing.T) {
 		t.Fatal("listening twice on one port succeeded")
 	}
 	port := taken.Addr().(*net.TCPAddr).Port
-	got := listenError(taken.Addr().String(), lerr).Error()
-	want := fmt.Sprintf("watchglass -listen 127.0.0.1:%d", port+1)
-	if !strings.Contains(got, "Another program is already using") || !strings.Contains(got, want) {
-		t.Errorf("listenError = %q, want the port explanation and %q", got, want)
+	got := listenError(taken.Addr().String(), false, lerr).Error()
+	m := regexp.MustCompile(`\nAnother program is already using 127\.0\.0\.1:\d+\. Close it, or start watchglass from a terminal on a free port with -listen 127\.0\.0\.1:(\d+)$`).FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("listenError = %q", got)
+	}
+	// The port it names was free when it said so (another program on this
+	// machine may have taken it since, so only the range is checked here).
+	if p, _ := strconv.Atoi(m[1]); p <= port || p > port+10 {
+		t.Errorf("suggested port %d, want one of %d to %d", p, port+1, port+10)
+	}
+	if strings.Contains(got, "watchglass -listen") {
+		t.Errorf("listenError = %q: a command typed as is fails in PowerShell", got)
 	}
 	// Anything else passes through unchanged.
 	other := errors.New("listen tcp: lookup nowhere: no such host")
-	if got := listenError("nowhere:80", other); got != other {
+	if got := listenError("nowhere:80", false, other); got != other {
 		t.Errorf("listenError(other) = %v", got)
+	}
+}
+
+// Taken ports are skipped; with all ten taken it doesn't call the one it
+// names free; -demo stays in the flag.
+func TestListenErrorChecksThePortItSuggests(t *testing.T) {
+	taken := map[string]bool{}
+	orig := portFree
+	portFree = func(addr string) bool { return !taken[addr] }
+	t.Cleanup(func() { portFree = orig })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	for p := 8081; p <= 8083; p++ {
+		taken[fmt.Sprintf("127.0.0.1:%d", p)] = true
+	}
+	cases := []struct {
+		name, listen string
+		demo         bool
+		want         string
+	}{
+		{"skips taken ports", "127.0.0.1:8080", false, "Close it, or start watchglass from a terminal on a free port with -listen 127.0.0.1:8084"},
+		{"demo", "127.0.0.1:8080", true, "Close it, or start watchglass from a terminal on a free port with -demo -listen 127.0.0.1:8084"},
+		{"all interfaces", ":9000", false, "Close it, or start watchglass from a terminal on a free port with -listen :9001"},
+		{"last port", "127.0.0.1:65535", false, "Close it, or start watchglass from a terminal on another port with -listen"},
+	}
+	for _, c := range cases {
+		got := listenError(c.listen, c.demo, inUse).Error()
+		if !strings.HasSuffix(got, c.want) {
+			t.Errorf("%s: %q, want it to end %q", c.name, got, c.want)
+		}
+	}
+	for p := 8084; p <= 8090; p++ {
+		taken[fmt.Sprintf("127.0.0.1:%d", p)] = true
+	}
+	got := listenError("127.0.0.1:8080", true, inUse).Error()
+	if want := "Close it, or start watchglass from a terminal on another port, for example with -demo -listen 127.0.0.1:8091"; !strings.HasSuffix(got, want) {
+		t.Errorf("all ten taken: %q, want it to end %q", got, want)
 	}
 }
 

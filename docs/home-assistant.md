@@ -34,7 +34,7 @@ Each watch becomes a device named `watchglass <watch name>` with these entities:
 | Motion | binary sensor (motion) | On for 30 seconds each time the trigger fires. A `value` watch never fires, so it has none. |
 | Snapshot | camera | The cropped region from the last fire, turned upright if the watch uses `rotate`. Empty until the watch first fires. A `value` watch never fires, so it has none. |
 
-HA puts the device name in front, so the Value of a watch called `boiler` is "watchglass boiler Value", with the entity ID `sensor.watchglass_boiler_value`.
+HA puts the device name in front, so the Value of a watch called `boiler` is "watchglass boiler Value", with the entity ID `sensor.watchglass_boiler_value`. watchglass makes each device's ID from the watch name: lower case, with a to z, 0 to 9, `_` and `-` kept and every other run of characters turned into one `-` (a name with none of those gets an ID of its own). When two names give the same ID, like `Boiler (main)` and `boiler main`, only the first watch in `config.yaml` is sent, and the other's page says so.
 
 ![A meter watch's device page in Home Assistant while its display is dark: Health connected, Problem on, Reading and Value unavailable, and beside it the Problem sensor's details with the reason no reading for 3 min](img/ha-device.png)
 

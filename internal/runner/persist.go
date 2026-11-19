@@ -179,7 +179,13 @@ func (r *Runner) restoreState(now time.Time) {
 	if !row.LastFired.IsZero() && !row.Delivered {
 		// The registry still hears of the fire: it happened.
 		r.restoredFire = row.LastFired
-		r.logf("watch %s: its last alert (%s) may not have gone out, so a condition that still holds is reported again", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		// A change watch starting fresh takes its first reading as the one
+		// to compare with, so its alert is not raised again.
+		if t := r.watch.Trigger.Type; t == "ocr_changed" || t == "pixel_change" {
+			r.logf("watch %s: its last alert (%s) may not have gone out, and it isn't sent again: after a restart a change watch compares with its first new reading", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		} else {
+			r.logf("watch %s: its last alert (%s) may not have gone out, so a condition that still holds is reported again", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		}
 		// The URLs that took it are not sent it again, while it is the
 		// same alert: the condition held when the state was last saved,
 		// and holds until the watch sees otherwise (Tick).

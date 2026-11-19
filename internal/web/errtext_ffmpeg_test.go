@@ -1,0 +1,139 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// On Linux, macOS and in Docker ffmpeg exits with its negative error code
+// mod 256, nearly always three digits ("exit status 254"). That is not an
+// HTTP answer, and an ffmpeg that exited ran, so it is installed. The
+// messages are the ones a USB camera gave inside the image (no --device,
+// --device without the video group) and an RTSP stream ffmpeg can't parse.
+func TestSummarizeErrFFmpegExitStatus(t *testing.T) {
+	cases := []struct{ name, msg, want string }{
+		{"no device",
+			"grab: ffmpeg: exit status 254: [video4linux2,v4l2 @ 0x628271da9a00] Cannot open video device /dev/video0: No such file or directory\n[in#0 @ 0x628271dfb0c0] Error opening input: No such file or directory\nError opening input file /dev/video0.\nError opening input files: No such file or directory",
+			"ffmpeg couldn't read the stream: no such file or directory"},
+		{"permission denied",
+			"grab: ffmpeg: exit status 243: [video4linux2,v4l2 @ 0x5a63b5035a00] Cannot open video device /dev/video0: Permission denied\n[in#0 @ 0x5a63b50870c0] Error opening input: Permission denied\nError opening input file /dev/video0.\nError opening input files: Permission denied",
+			"ffmpeg couldn't read the stream: permission denied"},
+		{"invalid data",
+			"grab: ffmpeg: exit status 183: [rtsp @ 0x55d0c0a1b2c0] Invalid data found when processing input",
+			"ffmpeg couldn't read the stream: invalid data found when processing input"},
+		{"not a camera",
+			"grab: ffmpeg: exit status 231: [video4linux2,v4l2 @ 0x5d7242454a00] ioctl(VIDIOC_QUERYCAP): Inappropriate ioctl for device",
+			"ffmpeg couldn't read the stream: inappropriate ioctl for device"},
+		// Not installed: exec never ran it, so there is no exit status.
+		{"not on PATH", `grab: ffmpeg: exec: "ffmpeg": executable file not found in $PATH`, "ffmpeg isn't installed"},
+		{"no binary at that path", "grab: ffmpeg: fork/exec /usr/bin/ffmpeg: no such file or directory", "ffmpeg isn't installed"},
+	}
+	for _, c := range cases {
+		got := summarizeErr(c.msg)
+		if got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
+		if strings.Contains(got, "HTTP") {
+			t.Errorf("%s: %q calls ffmpeg's exit status an HTTP answer", c.name, got)
+		}
+	}
+}
+
+// The http source words every answer it turns down as "snapshot <url>:
+// status N": a snapshot, the first frame of an MJPEG stream, and a login
+// the camera refused, also while the login back-off holds the next try
+// (logingate.go adds "(not asked: ...)"). Each still reads as an HTTP
+// answer once the pattern stops matching ffmpeg's "exit status".
+func TestSummarizeErrHTTPStatusStillRead(t *testing.T) {
+	cases := []struct{ name, msg, want string }{
+		{"snapshot 404", "no reading for 3 consecutive polls: grab: snapshot http://cam.local:8080/snap: status 404", "cam.local:8080 answered HTTP 404"},
+		{"mjpeg 503", "grab: snapshot http://cam.local/video.mjpg: status 503", "cam.local answered HTTP 503"},
+		{"bare status", "status 500", "Camera answered HTTP 500"},
+		{"login 401", "grab: snapshot http://admin:xxxxx@192.168.1.64/cgi-bin/snapshot.cgi: status 401", "192.168.1.64 turned down the login"},
+		{"login held back", "grab: snapshot http://viewer:xxxxx@192.0.2.7/b.jpg: status 401 (not asked: the camera turned this login down 3 times in a row)", "192.0.2.7 turned down the login"},
+		{"login 403", "snapshot http://cam.lan/ISAPI/Streaming/channels/101/picture: status 403", "cam.lan turned down the login"},
+	}
+	for _, c := range cases {
+		if got := summarizeErr(c.msg); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
+	}
+	// ffmpeg's exit status 401 or 403 is not a login the camera turned
+	// down (ffmpeg says "401 Unauthorized" for that).
+	if loginRefused("grab: ffmpeg: exit status 147: Error opening input files: Permission denied") ||
+		loginRefused("ffmpeg: exit status 401: something else") {
+		t.Error("loginRefused took ffmpeg's exit status for a refused login")
+	}
+}
+
+// A USB camera ffmpeg isn't allowed to open: the user watchglass runs as
+// isn't in the video group, or the container wasn't given it. The add-on
+// maps no video devices, so it gets no hint.
+func TestErrHintV4L2PermissionDenied(t *testing.T) {
+	const denied = "grab: ffmpeg: exit status 243: [video4linux2,v4l2 @ 0x5a63b5035a00] Cannot open video device /dev/video0: Permission denied\nError opening input files: Permission denied"
+	t.Setenv("SUPERVISOR_TOKEN", "")
+	t.Setenv("WATCHGLASS_IN_CONTAINER", "")
+	if got, want := errHint(denied), "Add the user watchglass runs as to the video group (sudo usermod -aG video <user>). It takes effect when that user logs in again or the service restarts."; got != want {
+		t.Errorf("outside a container:\n got  %q\n want %q", got, want)
+	}
+	t.Setenv("WATCHGLASS_IN_CONTAINER", "1")
+	if got, want := errHint(denied), "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose."; got != want {
+		t.Errorf("in a container:\n got  %q\n want %q", got, want)
+	}
+	t.Setenv("SUPERVISOR_TOKEN", "x")
+	if got := errHint(denied); got != "" {
+		t.Errorf("in the add-on: %q, want no hint", got)
+	}
+	t.Setenv("SUPERVISOR_TOKEN", "")
+	for _, msg := range []string{
+		// Another source, or another failure of a USB camera.
+		"grab: ffmpeg: exit status 1: [rtsp @ 0x55] rtsp://cam/stream: Permission denied",
+		"ocr: tesseract: open /tmp/x.png: permission denied",
+	} {
+		if got := errHint(msg); got != "" {
+			t.Errorf("errHint(%q) = %q, want none", firstLine(msg), got)
+		}
+	}
+	// The summary and the hint together, as the snapshot and Test show them.
+	if got := withHint(summarizeErr(denied), denied); !strings.HasPrefix(got, "ffmpeg couldn't read the stream: permission denied. Give the container") {
+		t.Errorf("withHint = %q", got)
+	}
+}
+
+// A USB camera whose device isn't there: in a container, nearly always one
+// started without --device; outside one, a wrong path or an unplugged
+// camera. The hint names the device the message names. The add-on maps no
+// video devices, so it gets no hint.
+func TestErrHintV4L2MissingDevice(t *testing.T) {
+	const missing = "grab: ffmpeg: exit status 254: [video4linux2,v4l2 @ 0x628271da9a00] Cannot open video device /dev/video2: No such file or directory\n[in#0 @ 0x628271dfb0c0] Error opening input: No such file or directory\nError opening input file /dev/video2.\nError opening input files: No such file or directory"
+	t.Setenv("SUPERVISOR_TOKEN", "")
+	t.Setenv("WATCHGLASS_IN_CONTAINER", "")
+	if got, want := errHint(missing), "There is no /dev/video2 on this computer. Check the path and that the camera is plugged in: ls /dev/video* lists the ones it has."; got != want {
+		t.Errorf("outside a container:\n got  %q\n want %q", got, want)
+	}
+	t.Setenv("WATCHGLASS_IN_CONTAINER", "1")
+	if got, want := errHint(missing), `Pass the camera into the container: --device /dev/video2 for docker run, or devices: ["/dev/video2:/dev/video2"] in Compose.`; got != want {
+		t.Errorf("in a container:\n got  %q\n want %q", got, want)
+	}
+	// Without the device line, the usual device.
+	if got := errHint("grab: ffmpeg: exit status 254: [video4linux2,v4l2 @ 0x1] No such file or directory"); !strings.Contains(got, "--device /dev/video0 ") {
+		t.Errorf("no device named: %q", got)
+	}
+	t.Setenv("SUPERVISOR_TOKEN", "x")
+	if got := errHint(missing); got != "" {
+		t.Errorf("in the add-on: %q, want no hint", got)
+	}
+	t.Setenv("SUPERVISOR_TOKEN", "")
+	// Not a USB camera: no hint.
+	for _, msg := range []string{
+		"grab: ffmpeg: exit status 254: [file @ 0x1] /srv/frames/a.png: No such file or directory",
+		"grab: ffmpeg: fork/exec /usr/bin/ffmpeg: no such file or directory",
+	} {
+		if got := errHint(msg); got != "" {
+			t.Errorf("errHint(%q) = %q, want none", msg, got)
+		}
+	}
+	if got := withHint(summarizeErr(missing), missing); !strings.HasPrefix(got, "ffmpeg couldn't read the stream: no such file or directory. Pass the camera into the container") {
+		t.Errorf("withHint = %q", got)
+	}
+}

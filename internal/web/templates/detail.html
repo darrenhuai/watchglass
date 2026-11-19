@@ -9,6 +9,11 @@
     </span>
   </div>
   <p class="source-line muted mono">{{redact .Watch.Source}}{{if .Watch.TLSInsecure}} <span class="source-flag" title="tls_insecure: this watch accepts the camera's HTTPS certificate without checking it">certificate not checked</span>{{end}}</p>
+  {{/* Home Assistant gets each watch under an ID made from its name
+       (hass.Slug). A watch whose name gives the same ID as one before it
+       in the file is left out; a config.yaml can have such a pair, Create
+       can't make one. Amber like the position warning: the watch runs. */}}
+  {{with .HASkip}}<div id="ha-skip" class="drift-warn" role="note"><p class="drift-text">Home Assistant doesn't get this watch. Its name gives the same ID, <span class="mono">{{.Slug}}</span>, as the watch <a href="{{watchURL $.Base .Owner ""}}">{{.Owner}}</a>, which comes first in {{$.ConfigFile}} and keeps it. Home Assistant's ID for a watch is its name in lower case, keeping only a to z, 0 to 9, _ and -, with one dash in place of anything else between them. To send this one, give it a name whose ID differs, for example with a Latin word or another number: change it in {{$.ConfigFile}} and restart watchglass, or create it again under that name.</p></div>{{end}}
   {{/* The error in a sentence, with the full chain one click away. app.js
        keeps both in step with the Live poll (data-summary/data-message).
        The sentence is clamped to two lines; its title carries the whole. */}}
@@ -336,7 +341,7 @@
            (data-units, config.DeviceClassUnits); a class takes only the
            units HA accepts for it. */}}
       <fieldset id="fs-ha"{{if not (hasValue .Watch.Trigger.Type)}} hidden{{end}}>
-        <legend>Home Assistant <span class="legend-note">{{if .MQTT}}sent with the number over MQTT{{else}}used once {{.ConfigFile}} has an mqtt: block{{end}}</span></legend>
+        <legend>Home Assistant <span class="legend-note">{{if .HASkip}}not sent: <a href="#ha-skip">another watch has this watch's ID</a>{{else if .MQTT}}sent with the number over MQTT{{else}}used once {{.ConfigFile}} has an mqtt: block{{end}}</span></legend>
         <div class="field-row{{if .Form.Err "unit"}} field-invalid{{end}}">
           <label for="f-unit">Unit</label>
           <input class="control-short mono" id="f-unit" name="unit" value="{{.Watch.Unit}}" list="unit-list" maxlength="16" placeholder="e.g. °C" spellcheck="false" autocapitalize="off"{{with .Form.Err "unit"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "unit"}}err-unit {{end}}unit-help">

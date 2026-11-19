@@ -345,7 +345,7 @@ func (p *Publisher) takeBack() {
 		}
 		if !logged[slug] {
 			logged[slug] = true
-			p.logf("mqtt: the other watchglass with a watch named %s stopped; sending this one's Home Assistant device again", p.watchName(slug))
+			p.logf("mqtt: the other watchglass with a watch named %s went offline; sending this one's Home Assistant device again", p.watchName(slug))
 		}
 		p.publish(topic, true, raw)
 	}

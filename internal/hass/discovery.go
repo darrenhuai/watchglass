@@ -447,7 +447,7 @@ var allEntities = []struct{ component, object string }{
 // Sync reconciles retained discovery configs with the given watch list:
 // present watches get their entity configs published, vanished watches
 // get theirs (and their retained state) cleared. Slug collisions keep the
-// first watch and skip later ones loudly. While the broker is away the
+// first watch and skip later ones loudly (SlugClashes lists them). While the broker is away the
 // new list is only recorded (slugs still resolve, so state keeps being
 // tracked), and the next connect publishes it (resync). Configs an
 // earlier run left on the broker for watches that are gone now are cleared
@@ -472,7 +472,8 @@ func (p *Publisher) sync(watches []config.Watch) {
 			continue
 		}
 		if owner, clash := taken[slug]; clash {
-			p.logf("mqtt: watch %q collides with %q on slug %q; skipping", w.Name, owner, slug)
+			// SlugClashes says the same, for the web UI.
+			p.logf("mqtt: watch %q isn't sent to Home Assistant: its name gives the same ID, %q, as watch %q. Rename one of them", w.Name, slug, owner)
 			nextSkipped[w.Name] = true
 			continue
 		}
