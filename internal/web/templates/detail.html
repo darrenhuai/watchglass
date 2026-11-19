@@ -398,7 +398,7 @@
           <label for="f-maxinterval">Max interval</label>
           <input class="control-short" id="f-maxinterval" name="max_interval" value="{{.Form.Val "max_interval" (or (and .Watch.MaxInterval (dur .Watch.MaxInterval)) "")}}" placeholder="off" autocapitalize="off" pattern="0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+" title="Empty for off, or a duration at least as long as Interval, like 10m" spellcheck="false"{{with .Form.Err "max_interval"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "max_interval"}}err-max-interval {{end}}max-interval-help">
           {{with .Form.Err "max_interval"}}<p id="err-max-interval" class="field-error">{{.}}</p>{{end}}
-          <p id="max-interval-help" class="field-hint">Slow polling down to this while nothing changes. Blank = fixed interval.</p>
+          <p id="max-interval-help" class="field-hint">Slow polling down to this while nothing changes. Blank = fixed interval. A counter with Max rise always polls at Interval.</p>
         </div>
         <div class="field-row{{if .Form.Err "health_after"}} field-invalid{{end}}">
           <label for="f-health">Down after</label>
@@ -413,7 +413,7 @@
              the same when the type changes) and the save drops it. */}}
         <div class="field-row{{if .Form.Err "stale_after"}} field-invalid{{end}}" id="row-staleafter"{{if eq .Watch.Trigger.Type "pixel_change"}} hidden{{end}}>
           <label for="f-staleafter">Stale after</label>
-          <input class="control-short" id="f-staleafter" name="stale_after" value="{{.Form.Val "stale_after" (or (and .Watch.StaleAfter (dur .Watch.StaleAfter)) "")}}" placeholder="off" autocapitalize="off" pattern="0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+" title="Empty for off, or a duration of at least twice Interval, and at least Max interval plus Interval when Max interval is set, like 15m" spellcheck="false"{{if eq .Watch.Trigger.Type "pixel_change"}} disabled{{end}}{{with .Form.Err "stale_after"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "stale_after"}}err-stale-after {{end}}stale-help">
+          <input class="control-short" id="f-staleafter" name="stale_after" value="{{.Form.Val "stale_after" (or (and .Watch.StaleAfter (dur .Watch.StaleAfter)) "")}}" placeholder="off" autocapitalize="off" pattern="0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+" title="Empty for off, or a duration of at least twice Interval, and at least Max interval plus Interval when Max interval is set (a counter with Max rise always polls at Interval), like 15m" spellcheck="false"{{if eq .Watch.Trigger.Type "pixel_change"}} disabled{{end}}{{with .Form.Err "stale_after"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "stale_after"}}err-stale-after {{end}}stale-help">
           {{with .Form.Err "stale_after"}}<p id="err-stale-after" class="field-error">{{.}}</p>{{end}}
           <p id="stale-help" class="field-hint">{{if .MQTT}}With no clean reading for this long (a dark display, a closed gate, a camera that is down), Home Assistant shows the value as unavailable until the next one. Blank = keep the last value.{{else}}With no clean reading for this long (a dark display, a closed gate, a camera that is down), the watch page and the list say how long there has been none. Home Assistant uses it too once {{.ConfigFile}} has an mqtt: block. Blank = off.{{end}}</p>
         </div>

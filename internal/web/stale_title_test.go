@@ -16,7 +16,7 @@ func TestStaleAfterTitleSaysTheRule(t *testing.T) {
 	if m == nil {
 		t.Fatal("no title on the Stale after field")
 	}
-	want := "Empty for off, or a duration of at least twice Interval, and at least Max interval plus Interval when Max interval is set, like 15m"
+	want := "Empty for off, or a duration of at least twice Interval, and at least Max interval plus Interval when Max interval is set (a counter with Max rise always polls at Interval), like 15m"
 	if m[1] != want {
 		t.Errorf("Stale after title = %q, want %q", m[1], want)
 	}

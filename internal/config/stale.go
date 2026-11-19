@@ -38,8 +38,9 @@ func checkStale(w Watch) error {
 	// the same blank every time). One unreadable frame at a slowed poll
 	// then comes max_interval after the last clean one, and the poll after
 	// it is back on interval: stale_after has to reach past that one, as
-	// twice interval does without max_interval.
-	if m := time.Duration(w.MaxInterval); m > time.Duration(w.Interval) && d < m+time.Duration(w.Interval) {
+	// twice interval does without max_interval. A counter with max_rise
+	// never slows down (PollsSteadily), so twice interval covers it.
+	if m := time.Duration(w.MaxInterval); m > time.Duration(w.Interval) && !w.PollsSteadily() && d < m+time.Duration(w.Interval) {
 		return fmt.Errorf("stale_after (%s) must be at least max_interval plus interval (%s): polling slows down to max_interval while the reading doesn't change, and one unreadable frame shouldn't make the value unavailable", w.StaleAfter, m+time.Duration(w.Interval))
 	}
 	return nil

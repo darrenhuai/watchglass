@@ -214,7 +214,7 @@ func (r *Runner) gateSkip(at time.Time) {
 // wait looked like a stop of more than 10 min and the held misread was
 // published.
 func (r *Runner) pollChanged(ev trigger.Event, err error, lastReading string) bool {
-	if r.watch.IsCounter() && r.watch.MaxRise > 0 {
+	if r.watch.PollsSteadily() {
 		return true
 	}
 	return tickChanged(r.watch.Trigger.Type, ev, err, lastReading) || r.gate.skipped

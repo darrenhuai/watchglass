@@ -92,4 +92,4 @@ A bumped camera or a screen that slid on its stand puts the box partly off the d
 
 ## Adaptive polling
 
-Set `max_interval` above `interval` and a watch doubles its gap between polls while nothing changes, up to `max_interval`, and goes back to `interval` as soon as something does. It's off unless you set it. Backing off also stretches how long `confirm` takes in real time. A failed poll puts the watch straight back on its base interval, so noticing a dead stream is never delayed.
+Set `max_interval` above `interval` and a watch doubles its gap between polls while nothing changes, up to `max_interval`, and goes back to `interval` as soon as something does. It's off unless you set it. Backing off also stretches how long `confirm` takes in real time. A failed poll puts the watch straight back on its base interval, so noticing a dead stream is never delayed. A counter with `max_rise` doesn't back off at all: its rise limit is timed in intervals ([rise limit](configuration.md#rise-limit)).

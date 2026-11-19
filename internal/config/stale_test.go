@@ -69,6 +69,15 @@ func TestStaleAfterParsing(t *testing.T) {
 	if _, err := load(t, "value", "    stale_after: 1m\n"); err != nil {
 		t.Errorf("stale_after twice interval: %v", err)
 	}
+	// A counter with max_rise never slows down to max_interval, so twice
+	// interval is enough there; without max_rise it backs off like any
+	// other watch.
+	if _, err := load(t, "value", "    counter: true\n    max_rise: 5\n    max_interval: 10m\n    stale_after: 1m\n"); err != nil {
+		t.Errorf("a counter with max_rise and max_interval: %v", err)
+	}
+	if _, err := load(t, "value", "    counter: true\n    max_interval: 10m\n    stale_after: 1m\n"); err == nil || !strings.Contains(err.Error(), "must be at least max_interval plus interval") {
+		t.Errorf("a counter without max_rise backs off, so the floor holds: err %v", err)
+	}
 	// Every other type takes it.
 	for _, tr := range []Trigger{{Type: "ocr_match", Pattern: "E"}, {Type: "ocr_changed"}, {Type: "numeric", Op: "gt", Threshold: 1}} {
 		w := Watch{Name: "w", Source: "http://cam/snap", Region: Region{W: 1, H: 1}, Interval: Duration(time.Minute), StaleAfter: Duration(time.Hour), Trigger: tr}
