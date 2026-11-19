@@ -28,7 +28,13 @@ import (
 //     one's (a 4 or a 7 of a font whose bars stop short of the corners
 //     stops short at the foot too). Blur at a small size can put the
 //     smaller digit's foot a pixel or two under a 1's (21.2 read 212 at
-//     25 px tall), never a 4's or a 7's above it.
+//     25 px tall), never a 4's or a 7's above it. A 1 right after a 7
+//     whose bars break where the 7's right-hand bars do is full-size
+//     (fullOneAfterSeven): neither has a bottom bar, so their feet are
+//     level, and where the segments stand apart a full-size 1 starts under
+//     the 7's top bar and the gap after it (a Logarex meter's 1 stood 11 px
+//     under its 7 at a 6 px stroke, and 0071xx read 007?1xx for as long as
+//     it showed).
 //   - the last digit standing apart: it is full-size, as is the digit before
 //     it, and it stands further from that one than the row's full-size
 //     digits stand from each other, by at least a dot (a stroke, two pixels
@@ -44,10 +50,11 @@ import (
 //     and left a number with no point (9.99 read 999, 0.5 read 05).
 //
 // withMissedPoint puts the point itself in instead when another threshold
-// saw it there. stroke is the bitmap's (decodeBitmap), w its width. Sizes
-// are judged on the numerals themselves, not on the row's ink, which a mark
-// over a digit can stretch.
-func missedPoints(r *reading, stroke, w int, joined []int) {
+// saw it there. m is the bitmap r was read from, stroke its stroke
+// (decodeBitmap). Sizes are judged on the numerals themselves, not on the
+// row's ink, which a mark over a digit can stretch.
+func missedPoints(r *reading, m bitmap, stroke int, joined []int) {
+	w := m.w
 	// The full-size digits: as tall as the row's numerals, by their median
 	// (a mark over one of them, a scale's g, can raise the row's ink), with
 	// their tops level with the median top.
@@ -93,7 +100,8 @@ func missedPoints(r *reading, stroke, w int, joined []int) {
 		}
 		lift := a.ink.Max.Y - b.ink.Max.Y // how far b's foot stands above a's
 		smaller := !colonBefore && full(a) && float64(b.ink.Min.Y-a.ink.Min.Y) > smallTopStrokes*float64(stroke) &&
-			float64(b.ink.Dy()) < smallDigitFrac*float64(a.ink.Dy()) && lift <= max(1, stroke/2) && -lift <= max(2, stroke)
+			float64(b.ink.Dy()) < smallDigitFrac*float64(a.ink.Dy()) && lift <= max(1, stroke/2) && -lift <= max(2, stroke) &&
+			!(a.ch == '7' && b.ch == '1' && fullOneAfterSeven(m, a, b))
 		apart := !colon && i+1 == last && len(pitches) > 0 && full(a) && full(b) && b.ink.Max.X < w &&
 			b.ink.Max.X-a.ink.Max.X >= median(pitches)+dot
 		ranInto := slices.ContainsFunc(joined, func(x int) bool { return a.x < float64(x) && float64(x) <= b.x })
@@ -112,6 +120,51 @@ func missedPoints(r *reading, stroke, w int, joined []int) {
 		r.score -= doubtCost
 		i++
 	}
+}
+
+// fullOneAfterSeven reports whether a 1 (b) right after a 7 (a) is a
+// full-size 1: where the segments stand apart, the 1's two bars break at
+// the rows the 7's right-hand bars do, since they are the same two bars. A
+// smaller 1 breaks lower, by the share it is smaller: a pixel lower for a
+// 1 a twentieth smaller on a digit 60 pixels tall, three for a tenth at
+// 50. The breaks are runs of rows with no ink, in the 1 and in the right
+// half of the 7, inside each one's ink. The 1's must start and end on the
+// 7's rows or a pixel above them, never under (a Logarex meter's 1 broke
+// level with its 7 or a pixel higher, at every threshold).
+func fullOneAfterSeven(m bitmap, a, b glyph) bool {
+	sevens := breaks(m, a.ink.Min.X+a.ink.Dx()/2, a.ink.Max.X, a.ink.Min.Y, a.ink.Max.Y)
+	for _, o := range breaks(m, b.ink.Min.X, b.ink.Max.X, b.ink.Min.Y, b.ink.Max.Y) {
+		for _, s := range sevens {
+			if d0, d1 := o[0]-s[0], o[1]-s[1]; d0 >= -1 && d0 <= 0 && d1 >= -1 && d1 <= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// breaks returns the runs of rows y0 to y1-1, between the first and the
+// last that have ink in columns x0 to x1-1 of m, that have none there, as
+// [first, end) pairs.
+func breaks(m bitmap, x0, x1, y0, y1 int) [][2]int {
+	var out [][2]int
+	start, seen := -1, false
+	for y := y0; y < y1; y++ {
+		lit := false
+		for x := x0; x < x1 && !lit; x++ {
+			lit = m.at(x, y)
+		}
+		switch {
+		case lit && start >= 0:
+			out = append(out, [2]int{start, y})
+			start = -1
+		case lit:
+			seen = true
+		case seen && start < 0:
+			start = y
+		}
+	}
+	return out
 }
 
 // doubtCost is what a doubtful point takes off a reading's score: half a

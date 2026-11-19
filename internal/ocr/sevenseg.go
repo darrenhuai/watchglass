@@ -589,6 +589,9 @@ type bitmap struct {
 	// letters: the crop's (grayImg.letters); classify reads the letter
 	// table when it is set.
 	letters bool
+	// flat: binarized from the flattened crop (grayImg.flat); set by
+	// readAt for dropEdgeStrips.
+	flat bool
 }
 
 func (m *bitmap) at(x, y int) bool {
@@ -917,6 +920,13 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		if before < 0 || after < 0 || !cur.glyphs[before].numeral() || !cur.glyphs[after].numeral() {
 			continue
 		}
+		// The point stands in the gap between the two numerals' cells,
+		// not inside either: a level that fell apart can leave a piece of
+		// a digit's own bottom bar standing alone like a point.
+		b, a := cur.glyphs[before], cur.glyphs[after]
+		if p.x < float64(b.x1)-0.2*float64(b.x1-b.x0) || p.x > float64(a.x0)+0.2*float64(a.x1-a.x0) {
+			continue
+		}
 		p.conf = math.Min(p.conf, missedPointConf)
 		glyphs := make([]glyph, 0, len(cur.glyphs)+1)
 		glyphs = append(glyphs, cur.glyphs[:before+1]...)
@@ -1048,6 +1058,7 @@ func (d *decoder) readAt(level int, bright bool) reading {
 	blobs := dropFrameDebris(m, components(m, d.wk), d.cut, d.wk)
 	blobs = dropBezels(m, blobs, d.wk)
 	blobs = dropRims(m, blobs, d.wk)
+	m.flat = d.g.flat // dropEdgeStrips keeps a strip with a digit's top in it there
 	blobs = dropEdgeStrips(m, blobs, d.wk)
 	s, first := d.shear[p], !d.sheared[p]
 	if first {
@@ -1814,7 +1825,7 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if m.letters {
 		footOfL(&r, stroke)
 	}
-	missedPoints(&r, stroke, m.w, joined)
+	missedPoints(&r, m, stroke, joined)
 	endsAfterPoint(&r, marks, points, rowH)
 	return r
 }

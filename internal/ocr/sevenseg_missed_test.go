@@ -5,6 +5,7 @@ import (
 	"image"
 	_ "image/png"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -120,7 +121,8 @@ func TestSevenSegMissedPointsAndDigits(t *testing.T) {
 // to catch a '?' doesn't catch it; the point another threshold saw takes its
 // place.
 func TestSevenSegDoubtfulPoint(t *testing.T) {
-	g := func(ch byte, x float64) glyph { return glyph{ch: ch, conf: 100, x: x} }
+	// Each glyph stands in a cell 8 columns wide round its centre.
+	g := func(ch byte, x float64) glyph { return glyph{ch: ch, conf: 100, x: x, x0: int(x) - 4, x1: int(x) + 4} }
 	doubt := glyph{ch: '.', conf: unsureConf, doubt: true, x: 20}
 	cur := reading{glyphs: []glyph{g('2', 10), doubt, g('0', 30)}, score: 200 - doubtCost}
 	text, words := cur.text()
@@ -154,6 +156,15 @@ func TestSevenSegDoubtfulPoint(t *testing.T) {
 // clock's seconds after a colon, a row of even digits and a last digit the
 // box cut don't.
 func TestSevenSegMissedPointsRules(t *testing.T) {
+	// A 7 at columns 25 to 44, rows 0 to 37, 4 px bars: its top bar, and
+	// its right-hand bars either broken at rows 18 to 20 or running on.
+	sevenApart := []image.Rectangle{image.Rect(25, 0, 45, 4), image.Rect(41, 0, 45, 18), image.Rect(41, 21, 45, 38)}
+	sevenJoined := []image.Rectangle{image.Rect(25, 0, 45, 4), image.Rect(41, 0, 45, 38)}
+	// A 7 and a 1 at columns 58 to 61, from row top to its foot at 37,
+	// its bars broken at rows b0 to b1-1.
+	sevenAndOne := func(seven []image.Rectangle, top, b0, b1 int) []image.Rectangle {
+		return append(slices.Clone(seven), image.Rect(58, top, 62, b0), image.Rect(58, b1, 62, 38))
+	}
 	d := func(ch byte, x0, y0, x1, y1 int) glyph {
 		return glyph{ch: ch, conf: 100, x0: x0, x1: x1 - 1, x: float64(x0+x1) / 2, ink: image.Rect(x0, y0, x1, y1)}
 	}
@@ -166,20 +177,43 @@ func TestSevenSegMissedPointsRules(t *testing.T) {
 		// joined: where clusterBars kept two digits apart through a
 		// point run into the first one's foot.
 		joined []int
+		// lit: the bitmap's ink, where a rule looks at it (a 7's bars).
+		lit []image.Rectangle
 	}{
-		{"small tenths after a full digit", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('0', 52, 18, 62, 40)}}, 70, "22?0", nil},
-		{"small tenths after a point", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('.', 46, 36, 49, 40), d('0', 52, 18, 62, 40)}}, 70, "22.0", nil},
-		{"a clock's small seconds", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 18, 62, 40)}}, 70, "1:23", nil},
-		{"even digits", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('3', 50, 0, 70, 40)}}, 80, "123", nil},
-		{"last digit apart", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 120, "200?2", nil},
-		{"last digit apart on the box's edge", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 105, "2002", nil},
-		{"last digit apart on a clock", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 0, 72, 40), d('4', 87, 0, 107, 40)}}, 120, "1:234", nil},
-		{"a point run into a digit's foot", reading{glyphs: []glyph{d('9', 0, 0, 23, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9?99", []int{25}},
-		{"a point run into a digit's foot, found", reading{glyphs: []glyph{d('9', 0, 0, 20, 40), d('.', 21, 36, 24, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9.99", []int{25}},
+		{"small tenths after a full digit", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('0', 52, 18, 62, 40)}}, 70, "22?0", nil, nil},
+		{"small tenths after a point", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('.', 46, 36, 49, 40), d('0', 52, 18, 62, 40)}}, 70, "22.0", nil, nil},
+		{"a clock's small seconds", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 18, 62, 40)}}, 70, "1:23", nil, nil},
+		{"even digits", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d('2', 25, 0, 45, 40), d('3', 50, 0, 70, 40)}}, 80, "123", nil, nil},
+		{"last digit apart", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 120, "200?2", nil, nil},
+		{"last digit apart on the box's edge", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('0', 25, 0, 45, 40), d('0', 50, 0, 70, 40), d('2', 85, 0, 105, 40)}}, 105, "2002", nil, nil},
+		{"last digit apart on a clock", reading{glyphs: []glyph{d('1', 0, 0, 20, 40), d(':', 22, 10, 25, 30), d('2', 27, 0, 47, 40), d('3', 52, 0, 72, 40), d('4', 87, 0, 107, 40)}}, 120, "1:234", nil, nil},
+		// A 7 and a 1 have no bottom bar, so their feet are level. Where
+		// the segments stand apart, a full-size 1 starts under the 7's top
+		// bar and the gap after it, two strokes under, and its two bars
+		// break at the rows the 7's right-hand bars do: no smaller digit.
+		// A smaller 1 breaks lower, and so does a 1 standing lower still.
+		// Where the 7's right-hand bar runs unbroken, nothing says the 1
+		// is full-size, and two strokes under is a smaller one.
+		{"a full-size 1 after a 7", reading{glyphs: []glyph{d('0', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 8, 62, 38)}}, 70, "071", nil, sevenAndOne(sevenApart, 8, 18, 21)},
+		{"small tenths 1 after a 7", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 20, 62, 38)}}, 70, "27?1", nil, sevenAndOne(sevenApart, 20, 28, 30)},
+		{"a full-size 1 breaking a pixel higher", reading{glyphs: []glyph{d('0', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 8, 62, 38)}}, 70, "071", nil, sevenAndOne(sevenApart, 8, 17, 20)},
+		{"a 1 breaking a pixel under the 7's", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 9, 62, 38)}}, 70, "27?1", nil, sevenAndOne(sevenApart, 9, 19, 22)},
+		{"a 1 smaller by a fifth after a 7", reading{glyphs: []glyph{d('2', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 14, 62, 38)}}, 70, "27?1", nil, sevenAndOne(sevenApart, 14, 23, 25)},
+		{"a 1 after a 7 whose right-hand bar runs on", reading{glyphs: []glyph{d('0', 0, 0, 20, 40), d('7', 25, 0, 45, 38), d('1', 58, 8, 62, 38)}}, 70, "07?1", nil, sevenAndOne(sevenJoined, 8, 18, 21)},
+		{"a point run into a digit's foot", reading{glyphs: []glyph{d('9', 0, 0, 23, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9?99", []int{25}, nil},
+		{"a point run into a digit's foot, found", reading{glyphs: []glyph{d('9', 0, 0, 20, 40), d('.', 21, 36, 24, 40), d('9', 25, 0, 45, 40), d('9', 50, 0, 70, 40)}}, 80, "9.99", []int{25}, nil},
 	} {
 		r := c.r
 		r.glyphs = append([]glyph(nil), r.glyphs...)
-		missedPoints(&r, 4, c.w, c.joined)
+		m := bitmap{w: c.w, h: 40, on: make([]bool, c.w*40)}
+		for _, b := range c.lit {
+			for y := b.Min.Y; y < b.Max.Y; y++ {
+				for x := b.Min.X; x < b.Max.X; x++ {
+					m.on[y*m.w+x] = true
+				}
+			}
+		}
+		missedPoints(&r, m, 4, c.joined)
 		if got := text(r); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
