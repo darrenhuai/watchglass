@@ -20,6 +20,14 @@ services:
     # on Linux this line adds it.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # A USB webcam or capture card (source: v4l2:/dev/video0): uncomment
+    # devices: and group_add: so the container gets the device and the right
+    # to open it. Still "Permission denied"? Put the number that
+    # stat -c %g /dev/video0 prints in place of video.
+    # devices:
+    #   - /dev/video0:/dev/video0
+    # group_add:
+    #   - video
     # Try it with no camera first: uncomment environment: and the demo line,
     # then open http://127.0.0.1:8080 (the demo keeps its files in /tmp and
     # leaves ./config alone). The container runs in UTC, so the log,

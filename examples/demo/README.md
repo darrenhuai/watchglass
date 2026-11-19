@@ -3,8 +3,11 @@
 ## The quick way: `watchglass -demo`
 
 ```bash
-watchglass -demo
+./watchglass -demo
 ```
+
+Run it in the folder the archive unpacks into. In cmd on Windows, type
+`.\watchglass -demo`.
 
 That's all it takes: just the binary, with no camera, no Python and no clone. It starts
 four fake cameras built into watchglass and a watch on each, then prints
@@ -44,8 +47,9 @@ docker run --rm -p 127.0.0.1:8080:8080 -e WATCHGLASS_DEMO=1 ghcr.io/darrenhuai/w
 ```
 
 With no watches yet, the web UI's empty state also has an **Add a demo
-watch** button. It creates `demo-printer` on the built-in camera so you can
-draw the region yourself.
+watch** button. It creates `demo-meter` on the built-in electricity meter.
+On its page, pick **Meter or logger**, drag a box over the digits and
+press **Test this region**.
 
 The rest of this page is the older rig: a fake camera served over HTTP by
 a Python script, for testing the HTTP snapshot path end to end. It needs a

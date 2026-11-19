@@ -97,8 +97,12 @@ jobs:
           docker run -d --name watchglass-demo -e WATCHGLASS_DEMO=1 \
             -p 127.0.0.1:18081:8080 watchglass:ci
           fired=""
+          # Save the page, then look in it: grep -q stops reading at the
+          # first match, and under pipefail curl's failed write after that
+          # makes a page bigger than the pipe's buffer read as not fired.
           for i in $(seq 1 75); do
-            if curl -fs http://127.0.0.1:18081/watch/demo-printer/live | grep -q 'tag-fired'; then
+            if curl -fs -o "$RUNNER_TEMP/demo-live.html" http://127.0.0.1:18081/watch/demo-printer/live &&
+              grep -q 'tag-fired' "$RUNNER_TEMP/demo-live.html"; then
               fired=1
               break
             fi

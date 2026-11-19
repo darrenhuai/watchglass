@@ -54,7 +54,7 @@ The watch's header then shows a "certificate not checked" chip. The setting only
 
 For these, watchglass starts ffmpeg once per poll, grabs a single frame and lets it exit. There is no decoder running between polls, which is why a watch costs almost nothing while it waits: the watchglass process uses about 25 MB of RAM on Linux with a watch polling a 640x360 snapshot every 2 seconds, and needs no GPU. `docker stats` measures the container rather than the process, so it shows a different figure: 10 to 15 MB for that container on Docker 29. The flip side is that each RTSP poll has to connect and wait for a keyframe, so give RTSP watches an interval of 10 s or more. The interval is the pause after each grab, so with a grab of about 5 seconds a 10 s watch reads about every 15 seconds. A grab that takes longer than 20 seconds is stopped.
 
-- RTSP always runs over TCP (`-rtsp_transport tcp`), so a busy Wi-Fi link doesn't drop half the frame.
+- An `rtsp://` source always runs over TCP (`-rtsp_transport tcp`), so a busy Wi-Fi link doesn't drop half the frame. For a camera that only streams over UDP, use `ffmpeg:-rtsp_transport udp -i rtsp://user:password@192.168.1.60:554/stream1` as the source instead. Its password is hidden on the page as an `rtsp://` one is, and its grabs take turns, as a webcam's do.
 - `rtsps://` works where the camera offers it (UniFi Protect does).
 - A refused RTSP login waits between tries the same way as a snapshot URL's ([Logins](#logins)).
 - `ffmpeg:` splits its arguments on spaces, so a value can't contain one. `-f gdigrab -i desktop` works; `-i title=My Window` doesn't.

@@ -25,9 +25,9 @@ Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); af
 - **Notifies anywhere.** ntfy, Discord, Telegram, Slack, Pushover, email and webhooks.
 - **Home Assistant if you want it.** Over MQTT, each watch is a device and a number is a sensor. A meter's total goes on the Energy dashboard, with a rise limit that holds back a misread digit. Works with HA Container and Core; on HA OS there's an add-on.
 - **Tells you when the camera dies or moves.** One "down" alert and one "back up" alert, even across a restart, and a warning when the camera gets bumped (an alert too, with `move_alert`).
-- **Runs on what you have.** Snapshot URLs, MJPEG and RTSP, webcams, your own screen. No GPU. The demo uses about 27 MB of RAM in Docker on Linux.
+- **Runs on what you have.** Snapshot URLs, MJPEG and RTSP, webcams, your own screen. No GPU. The demo uses about 40 MB of RAM in Docker on Linux.
 
-No Docker? Unpack the [archive for your system](https://github.com/darrenhuai/watchglass/releases/latest) and run `watchglass -demo`.
+No Docker? Run `./watchglass -demo` in the unpacked [archive for your system](https://github.com/darrenhuai/watchglass/releases/latest).
 
 Gave up on Home Assistant's seven_segments/ssocr? [Moving over from ssocr](docs/recipes/from-seven-segments.md) maps your old settings to a watch.
 
