@@ -449,7 +449,7 @@ func TestDownAlertRetriedWhileDown(t *testing.T) {
 	w.Interval = config.Duration(10 * time.Millisecond)
 	w.HealthAfter = 1
 	w.Notify = []string{sk.url()}
-	src := &flakySource{fail: true}
+	src := newFlakySource(true)
 	g := &retryRig{t: t, clock: fakeclock.New(time.Now()), reports: make(chan Delivery, 256), logs: &logBook{}, done: make(chan struct{})}
 	r, err := New(w, src, nil, mustShoutrrr(t, sk.url()), nil, g.logs.logf)
 	if err != nil {
@@ -474,7 +474,7 @@ func TestDownAlertRetriedWhileDown(t *testing.T) {
 	wantRetrying(t, g.next(), 2, 20*time.Second, g.clock.Now())
 	// The stream comes back: the down alert is dropped or replaced, the
 	// recovered one tried.
-	src.fail = false
+	src.fail.Store(false)
 	for d = g.next(); d.Kind != "recovered"; d = g.next() {
 		if d.OK || d.Dropped != "the camera came back" || d.Err != "" {
 			t.Errorf("down alert after recovery: %+v", d)

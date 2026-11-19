@@ -235,7 +235,7 @@ func TestCounterHeldRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at, since := time.Unix(1700000600, 0), time.Unix(1700000000, 0)
-	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5, Per: 30 * time.Second, Seen: at.Add(5 * time.Minute)}
+	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5, Per: 30 * time.Second, Seen: at.Add(5 * time.Minute), First: 4911.1}
 	if err := s.SaveCounterHeld("meter", h); err != nil {
 		t.Fatal(err)
 	}

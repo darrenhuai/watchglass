@@ -115,6 +115,12 @@ func holdText(h trigger.Hold, unit string) string {
 		return fmt.Sprintf("Held back: %s is lower than the last value %s. A counter never goes down, so it isn't published.",
 			withUnit(h.Value, unit), withUnit(h.Last, unit))
 	}
+	if runner.RiseMoved(h) {
+		// A misread that followed the meter up: the rise is no longer the
+		// jump that was timed, so say what jumped.
+		return fmt.Sprintf("Held back: %s is %s above the last value %s. It jumped to %s %s, faster than a meter climbs; accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(h.First, unit), runner.RiseOver(h))
+	}
 	if h.TooFast {
 		return fmt.Sprintf("Held back: %s is %s above the last value %s %s; accept it if the meter really shows it.",
 			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), runner.RiseOver(h))

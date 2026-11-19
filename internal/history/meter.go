@@ -186,7 +186,9 @@ type CounterState struct {
 // was timed over (OneReading, Over), the pace the meter kept per interval
 // (Pace) and that interval (Per; zero in a hold saved before it was kept),
 // and when the hold began (Since), and the last time the watch was running
-// with it (Seen; zero in a hold saved before it was kept). Lower marks a
+// with it (Seen; zero in a hold saved before it was kept), and the value
+// the hold began with (First; zero in a hold saved before it was kept).
+// Lower marks a
 // value held as lower than Last instead (a replaced meter): only Value, At
 // and Since are kept, so the watch page offers Accept from the start after
 // a restart.
@@ -199,6 +201,7 @@ type CounterHeld struct {
 	Pace       float64
 	Per        time.Duration
 	Seen       time.Time
+	First      float64
 	Lower      bool
 }
 
@@ -212,6 +215,7 @@ type heldJSON struct {
 	Pace  float64 `json:"pace,omitempty"`
 	Per   int64   `json:"per_ms,omitempty"`
 	Seen  int64   `json:"seen,omitempty"`
+	First float64 `json:"first,omitempty"`
 	Lower bool    `json:"lower,omitempty"`
 }
 
@@ -225,7 +229,7 @@ func (s *Store) SaveCounterHeld(watch string, h CounterHeld) error {
 	if !s.heldColumn() {
 		return nil
 	}
-	j := heldJSON{Value: h.Value, At: h.At.Unix(), Since: h.Since.Unix(), One: h.OneReading, Over: h.Over.Milliseconds(), Pace: h.Pace, Per: h.Per.Milliseconds(), Lower: h.Lower}
+	j := heldJSON{Value: h.Value, At: h.At.Unix(), Since: h.Since.Unix(), One: h.OneReading, Over: h.Over.Milliseconds(), Pace: h.Pace, Per: h.Per.Milliseconds(), First: h.First, Lower: h.Lower}
 	if !h.Seen.IsZero() {
 		j.Seen = h.Seen.Unix()
 	}
@@ -319,7 +323,7 @@ func (s *Store) LoadCounter(watch string) (CounterState, bool, error) {
 	c.Updated = time.Unix(updated, 0)
 	var h heldJSON
 	if held != "" && json.Unmarshal([]byte(held), &h) == nil {
-		c.Held = CounterHeld{Value: h.Value, At: time.Unix(h.At, 0), Since: time.Unix(h.Since, 0), OneReading: h.One, Over: time.Duration(h.Over) * time.Millisecond, Pace: h.Pace, Per: time.Duration(h.Per) * time.Millisecond, Lower: h.Lower}
+		c.Held = CounterHeld{Value: h.Value, At: time.Unix(h.At, 0), Since: time.Unix(h.Since, 0), OneReading: h.One, Over: time.Duration(h.Over) * time.Millisecond, Pace: h.Pace, Per: time.Duration(h.Per) * time.Millisecond, First: h.First, Lower: h.Lower}
 		if h.Seen != 0 {
 			c.Held.Seen = time.Unix(h.Seen, 0)
 		}

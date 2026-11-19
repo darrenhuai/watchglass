@@ -202,7 +202,21 @@ func (r *Runner) gateSkip(at time.Time) {
 // alias with the display's cycle and miss the wanted phase for minutes.
 // So a gated watch backs off only while its gate stays open on the same
 // value, and one whose gate never opens keeps to its base interval.
+//
+// A counter with a rise limit (max_rise) doesn't back off at all: the
+// limit is timed in intervals, and polls that slowed down widen it.
+// After an idle meter's polls backed off to 15 min, a +100 misread was
+// within the allowance (4 x max_rise, plus max_rise for each further
+// interval) and was published once the readings agreed. And a rise held
+// as too fast is timed by the polls: the runner saves at each one that it
+// is still running with it (noteRunning), and a restart times its stop
+// from that save (RestoreCounterHeld), so a 20 s restart late in a 15 min
+// wait looked like a stop of more than 10 min and the held misread was
+// published.
 func (r *Runner) pollChanged(ev trigger.Event, err error, lastReading string) bool {
+	if r.watch.IsCounter() && r.watch.MaxRise > 0 {
+		return true
+	}
 	return tickChanged(r.watch.Trigger.Type, ev, err, lastReading) || r.gate.skipped
 }
 
