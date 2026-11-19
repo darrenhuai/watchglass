@@ -32,7 +32,9 @@ func TestUnknownWatchGetsTheErrorPage(t *testing.T) {
 	}
 	resp, body := get(t, h, "/watch/gone")
 	check("GET /watch/gone", resp.StatusCode, resp.Header.Get("Content-Type"), body)
-	for _, path := range []string{"/watch/gone/save", "/watch/gone/delete"} {
+	resp, body = get(t, h, "/watch/gone/history.csv")
+	check("GET /watch/gone/history.csv", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	for _, path := range []string{"/watch/gone/save", "/watch/gone/delete", "/watch/gone/move-box", "/watch/gone/keep-box", "/watch/gone/accept-lower", "/watch/gone/accept-rise"} {
 		resp, body := postForm(t, h, path, url.Values{"x": {"0"}, "y": {"0"}, "w": {"1"}, "h": {"1"}, "ttype": {"pixel_change"}})
 		check("POST "+path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}

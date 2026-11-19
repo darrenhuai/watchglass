@@ -150,7 +150,7 @@ const sameMove = 2
 func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := s.findWatch(name); !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	// The status is read under applyMu, so a Save that lands at the same
@@ -255,7 +255,7 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 func (s *Server) keepBox(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := s.findWatch(name); !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	st, ok := s.sup.Drift.Status(name)

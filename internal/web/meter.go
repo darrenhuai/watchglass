@@ -151,7 +151,7 @@ func (s *Server) acceptValue(w http.ResponseWriter, r *http.Request, accept func
 	name := r.PathValue("name")
 	wc, ok := s.findWatch(name)
 	if !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	back := watchURL(s.base(r), name, "")
@@ -200,7 +200,7 @@ var csvPage = 500 // a var so a test can make pages small
 func (s *Server) historyCSV(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := s.findWatch(name); !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	db := s.sup.History()
