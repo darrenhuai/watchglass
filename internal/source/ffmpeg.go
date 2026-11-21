@@ -3,6 +3,7 @@ package source
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"net/http"
@@ -117,6 +118,17 @@ func (f *FFmpeg) Grab(ctx context.Context) (image.Image, error) {
 	if timeout <= 0 {
 		timeout = defaultFFmpegTimeout
 	}
+	// The time this grab has: the timeout, or less when the caller's own
+	// deadline comes first (a snapshot or a Test gives up sooner). Taken
+	// from the caller's deadline, not from the one set below, so a grab
+	// that has its whole timeout says exactly that, however long the
+	// goroutine is held up between the two.
+	allowed := timeout
+	if dl, ok := ctx.Deadline(); ok {
+		if d := time.Until(dl); d < timeout {
+			allowed = d
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
@@ -156,6 +168,11 @@ func (f *FFmpeg) Grab(ctx context.Context) (image.Image, error) {
 			return nil, tk.refused(status, msg)
 		}
 		tk.done()
+		// Only the grab's deadline: a cancel (a stop, a Save, a browser
+		// that left a Test) is not a camera that didn't answer.
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			msg, err = noFrameInTime(f.camera, allowed, ctx.Err(), msg, err)
+		}
 		return nil, &redactedError{msg: msg, err: err}
 	}
 	tk.accepted()
@@ -164,6 +181,32 @@ func (f *FFmpeg) Grab(ctx context.Context) (image.Image, error) {
 		return nil, fmt.Errorf("ffmpeg: decode frame: %w", err)
 	}
 	return img, nil
+}
+
+// noFrameInTime words a grab the deadline ended. Killing ffmpeg leaves
+// only "signal: killed", or "exit status 1" on Windows, which reads as a
+// crash; a camera that never answered (a wrong address, a camera that is
+// off, and on Windows a port nothing listens on) should read as a timeout
+// that names the camera, as the http source's does. The camera is shown
+// with its password masked, or as "the device" for a local input. The
+// time is what the grab was allowed, which a snapshot's or a Test's
+// shorter deadline makes less than the grab's own timeout. It is not how
+// long ffmpeg ran: that varies with the wait for a device, and a text that
+// changes from poll to poll would be logged again every poll (failLog in
+// the runner). The error returned still unwraps to both the deadline and
+// the process's error.
+func noFrameInTime(camera *url.URL, allowed time.Duration, ctxErr error, msg string, err error) (string, error) {
+	from := "the device"
+	if camera != nil {
+		from = RedactURL(camera.String())
+	}
+	if allowed >= time.Second {
+		allowed = allowed.Round(time.Second)
+	} else {
+		allowed = allowed.Round(10 * time.Millisecond)
+	}
+	msg = fmt.Sprintf("ffmpeg: no frame from %s in %s: %v (%s)", from, allowed, ctxErr, strings.TrimPrefix(msg, "ffmpeg: "))
+	return msg, errors.Join(ctxErr, err)
 }
 
 func runFFmpeg(ctx context.Context, bin string, args ...string) ([]byte, error) {

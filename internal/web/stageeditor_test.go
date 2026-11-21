@@ -64,10 +64,10 @@ func TestStageEditorMarkupStylesAndScript(t *testing.T) {
 		`<p class="region-manual-hint">Fractions of the frame from its top-left corner, 0 to 1 (0.5 = halfway). Arrow keys step by 0.01.</p>`,
 		`<div class="region-manual-grid">`,
 		`<label for="m-x">Left</label>`, `<label for="m-y">Top</label>`, `<label for="m-w">Width</label>`, `<label for="m-h">Height</label>`,
-		`<input id="m-x" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">`,
-		`<input id="m-y" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">`,
-		`<input id="m-w" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">`,
-		`<input id="m-h" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">`,
+		`<input id="m-x" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">`,
+		`<input id="m-y" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">`,
+		`<input id="m-w" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">`,
+		`<input id="m-h" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">`,
 		// A polite live region that is always rendered, so the reason a
 		// value is refused is announced, not only painted red.
 		`<p id="region-manual-error" class="field-error" aria-live="polite"></p>`,

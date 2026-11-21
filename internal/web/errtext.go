@@ -137,7 +137,8 @@ func summarizeErr(msg string) string {
 // the demo's fakecam.py) is on, and "Connection refused" says nothing
 // about that. WATCHGLASS_IN_CONTAINER (set by the image) makes it certain.
 // And a USB camera ffmpeg wasn't allowed to open (v4l2DeniedHint) or
-// couldn't find (v4l2MissingHint).
+// couldn't find (v4l2MissingHint), and a Windows camera (dshow:) by a name
+// ffmpeg couldn't find.
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
@@ -162,10 +163,13 @@ func errHint(msg string) string {
 	}
 	low := strings.ToLower(msg)
 	if strings.Contains(low, "video4linux2") && strings.Contains(low, "permission denied") {
-		return v4l2DeniedHint()
+		return v4l2DeniedHint(msg)
 	}
 	if strings.Contains(low, "video4linux2") && strings.Contains(low, "no such file or directory") {
 		return v4l2MissingHint(msg)
+	}
+	if m := dshowMissingRe.FindStringSubmatch(msg); m != nil {
+		return "There is no camera called " + m[1] + " on this computer. ffmpeg -list_devices true -f dshow -i dummy lists the names it has."
 	}
 	if !strings.Contains(low, "refused") && !strings.Contains(low, "no connection could be made") {
 		return ""
@@ -182,19 +186,34 @@ func errHint(msg string) string {
 // v4l2DeniedHint is errHint's advice for a USB camera (a v4l2: source)
 // that ffmpeg wasn't allowed to open: the device belongs to the video
 // group. The Home Assistant add-on (SUPERVISOR_TOKEN) maps no video devices,
-// so neither hint would help there, and it says nothing.
-func v4l2DeniedHint() string {
+// so neither hint would help there, and it says nothing. In a container the
+// same words come back after --group-add video when the host's video group
+// has another number than the image's (44; Fedora and RHEL use 39), so the
+// hint says the next step too, as docs/install.md does.
+func v4l2DeniedHint(msg string) string {
 	if os.Getenv("SUPERVISOR_TOKEN") != "" {
 		return ""
 	}
 	if inContainer() {
-		return "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose."
+		return "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose. If you already did, the host's video group has another number: put the number that stat -c %g " + v4l2Device(msg) + " prints in place of video."
 	}
 	return "Add the user watchglass runs as to the video group (sudo usermod -aG video <user>). It takes effect when that user logs in again or the service restarts."
 }
 
 // v4l2DeviceRe finds the device ffmpeg's v4l2 input couldn't open.
 var v4l2DeviceRe = regexp.MustCompile(`Cannot open video device (/[^\s:]+)`)
+
+// v4l2Device is the device msg names, or /dev/video0 when it names none.
+func v4l2Device(msg string) string {
+	if m := v4l2DeviceRe.FindStringSubmatch(msg); m != nil {
+		return m[1]
+	}
+	return "/dev/video0"
+}
+
+// dshowMissingRe finds the name of a Windows camera (a dshow: source) that
+// ffmpeg didn't find. Its own summary is only "I/O error".
+var dshowMissingRe = regexp.MustCompile(`Could not find video device with name \[([^\]\n]+)\]`)
 
 // v4l2MissingHint is errHint's advice for a USB camera (a v4l2: source)
 // whose device isn't there. In a container that is nearly always a
@@ -205,10 +224,7 @@ func v4l2MissingHint(msg string) string {
 	if os.Getenv("SUPERVISOR_TOKEN") != "" {
 		return ""
 	}
-	dev := "/dev/video0"
-	if m := v4l2DeviceRe.FindStringSubmatch(msg); m != nil {
-		dev = m[1]
-	}
+	dev := v4l2Device(msg)
 	if inContainer() {
 		return "Pass the camera into the container: --device " + dev + " for docker run, or devices: [\"" + dev + ":" + dev + "\"] in Compose."
 	}
@@ -395,14 +411,17 @@ func upperFirst(s string) string {
 	return string(unicode.ToUpper(r)) + s[n:]
 }
 
-// lowerFirst lowercases a leading capital unless the word looks like an
-// acronym or a name ("HTTP", "RTSP", "Error" stays readable either way).
+// lowerFirst lowercases a leading capital that starts an ordinary word
+// ("Error" reads "error", "A device" reads "a device"). A capital followed
+// by anything else is left alone: an acronym or a name ("HTTP", "RTSP",
+// "I/O", "A1"), and "I".
 func lowerFirst(s string) string {
 	r, n := utf8.DecodeRuneInString(s)
 	if n == 0 || !unicode.IsUpper(r) {
 		return s
 	}
-	if r2, _ := utf8.DecodeRuneInString(s[n:]); unicode.IsUpper(r2) {
+	r2, _ := utf8.DecodeRuneInString(s[n:])
+	if !unicode.IsLower(r2) && (r2 != ' ' || r == 'I') {
 		return s
 	}
 	return string(unicode.ToLower(r)) + s[n:]

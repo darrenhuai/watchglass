@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -305,9 +306,10 @@ func TestListenErrorSuggestsAFreePort(t *testing.T) {
 // names free; -demo stays in the flag.
 func TestListenErrorChecksThePortItSuggests(t *testing.T) {
 	taken := map[string]bool{}
-	orig := portFree
+	origFree, origAnswers := portFree, portAnswers
 	portFree = func(addr string) bool { return !taken[addr] }
-	t.Cleanup(func() { portFree = orig })
+	portAnswers = func(string) bool { return false }
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
 	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
 	for p := 8081; p <= 8083; p++ {
 		taken[fmt.Sprintf("127.0.0.1:%d", p)] = true
@@ -334,6 +336,108 @@ func TestListenErrorChecksThePortItSuggests(t *testing.T) {
 	got := listenError("127.0.0.1:8080", true, inUse).Error()
 	if want := "Close it, or start watchglass from a terminal on another port, for example with -demo -listen 127.0.0.1:8091"; !strings.HasSuffix(got, want) {
 		t.Errorf("all ten taken: %q, want it to end %q", got, want)
+	}
+}
+
+// With -listen on every interface (no host, 0.0.0.0 or ::) the next ports
+// are tried on 127.0.0.1: binding every interface, even for a moment, can
+// raise a Windows Firewall prompt while watchglass exits with an error.
+// The hint still names the host the user gave. Any other host is tried as
+// it is. For every interface a port that binds on loopback is also
+// connected to on 127.0.0.1 and ::1, to see a program listening on every
+// interface. No socket is opened here: portFree and portAnswers record
+// what they are asked.
+func TestListenErrorProbesLoopbackForAllInterfaces(t *testing.T) {
+	var asked []string
+	origFree, origAnswers := portFree, portAnswers
+	portFree = func(addr string) bool {
+		asked = append(asked, "bind "+addr)
+		return addr != "127.0.0.1:8081" && addr != "192.168.1.5:8081"
+	}
+	portAnswers = func(addr string) bool {
+		asked = append(asked, "dial "+addr)
+		return false
+	}
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	loopback := []string{"bind 127.0.0.1:8081", "bind 127.0.0.1:8082", "dial 127.0.0.1:8082", "dial [::1]:8082"}
+	cases := []struct {
+		listen, want string
+		probes       []string
+	}{
+		{":8080", "-listen :8082", loopback},
+		{"0.0.0.0:8080", "-listen 0.0.0.0:8082", loopback},
+		{"[::]:8080", "-listen [::]:8082", loopback},
+		{"192.168.1.5:8080", "-listen 192.168.1.5:8082", []string{"bind 192.168.1.5:8081", "bind 192.168.1.5:8082"}},
+		{"localhost:8080", "-listen localhost:8081", []string{"bind localhost:8081"}},
+	}
+	for _, c := range cases {
+		asked = nil
+		got := listenError(c.listen, false, inUse).Error()
+		if !strings.HasSuffix(got, "on a free port with "+c.want) {
+			t.Errorf("%s: %q, want it to end %q", c.listen, got, c.want)
+		}
+		if !reflect.DeepEqual(asked, c.probes) {
+			t.Errorf("%s: tried %q, want %q", c.listen, asked, c.probes)
+		}
+	}
+}
+
+// Windows lets 127.0.0.1:N bind while another program listens on
+// 0.0.0.0:N (or [::]:N), and watchglass's own listen on every interface
+// would then fail the same way. Here every loopback bind succeeds, as it
+// does there; a port something answers on, over IPv4 or IPv6, is skipped.
+// A listen on one address doesn't connect: the bind there is what counts.
+func TestListenErrorSkipsAPortHeldOnEveryInterface(t *testing.T) {
+	var dialed []string
+	origFree, origAnswers := portFree, portAnswers
+	portFree = func(string) bool { return true }
+	portAnswers = func(addr string) bool {
+		dialed = append(dialed, addr)
+		return addr == "127.0.0.1:8081" || addr == "[::1]:8082"
+	}
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	for _, listen := range []string{":8080", "0.0.0.0:8080", "[::]:8080"} {
+		host, _, _ := net.SplitHostPort(listen)
+		want := "on a free port with -listen " + net.JoinHostPort(host, "8083")
+		if got := listenError(listen, false, inUse).Error(); !strings.HasSuffix(got, want) {
+			t.Errorf("%s: %q, want it to end %q", listen, got, want)
+		}
+	}
+	dialed = nil
+	if got, want := listenError("192.168.1.5:8080", false, inUse).Error(), "on a free port with -listen 192.168.1.5:8081"; !strings.HasSuffix(got, want) {
+		t.Errorf("one address: %q, want it to end %q", got, want)
+	}
+	if len(dialed) != 0 {
+		t.Errorf("one address: connected to %q, want no connect", dialed)
+	}
+}
+
+// The same with a real socket: something listening on 127.0.0.1:N stands
+// in for a program on every interface that a connect reaches. The bind is
+// made to succeed, as Windows' loopback bind does beside a program on
+// 0.0.0.0:N, so only the connect can see that N is taken.
+func TestListenErrorConnectsToSeeAPortHeldOnEveryInterface(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	n := held.Addr().(*net.TCPAddr).Port
+	orig := portFree
+	portFree = func(string) bool { return true }
+	t.Cleanup(func() { portFree = orig })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	got := listenError(":"+strconv.Itoa(n-1), false, inUse).Error()
+	m := regexp.MustCompile(`on a free port with -listen :(\d+)$`).FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("listenError = %q", got)
+	}
+	// Another program on this machine may answer on the ports after N, so
+	// only the range is checked past N.
+	if p, _ := strconv.Atoi(m[1]); p <= n || p > n+9 {
+		t.Errorf("suggested port %d, which is the one held (%d) or out of range", p, n)
 	}
 }
 

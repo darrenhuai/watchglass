@@ -27,7 +27,7 @@ Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); af
 - **Tells you when the camera dies or moves.** One "down" alert and one "back up" alert, even across a restart, and a warning when the camera gets bumped (an alert too, with `move_alert`).
 - **Runs on what you have.** Snapshot URLs, MJPEG and RTSP, webcams, your own screen. No GPU. The demo uses about 40 MB of RAM in Docker on Linux.
 
-No Docker? Run `./watchglass -demo` in the unpacked [archive for your system](https://github.com/darrenhuai/watchglass/releases/latest).
+No Docker? Run `./watchglass -demo` in the unpacked [archive](https://github.com/darrenhuai/watchglass/releases/latest) (`.\watchglass -demo` in cmd).
 
 Gave up on Home Assistant's seven_segments/ssocr? [Moving over from ssocr](docs/recipes/from-seven-segments.md) maps your old settings to a watch.
 
