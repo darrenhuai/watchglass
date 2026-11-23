@@ -370,10 +370,18 @@ type failLog struct {
 // new error every poll.
 var localEnd = regexp.MustCompile(`(\[[0-9A-Za-z:.%_-]*\]|[0-9]{1,3}(\.[0-9]{1,3}){3}):[0-9]+->`)
 
+// ffmpegAddr matches the memory address in an ffmpeg log prefix,
+// "0x55d0c0a1b2c0" in "[rtsp @ 0x55d0c0a1b2c0]". Every ffmpeg run has its
+// own, so a camera that fails the same way each poll would otherwise read
+// as a new error every poll.
+var ffmpegAddr = regexp.MustCompile(`(\[[^\]@\s]+ @ )(?:0x)?[0-9A-Fa-f]+\]`)
+
 // errKey is the error text failLog compares: text with the local end of
-// a connection left out (localEnd). The camera's own address stays, so
-// a source moved to another camera still reads as a new error.
+// a connection (localEnd) and ffmpeg's addresses (ffmpegAddr) left out.
+// The camera's own address stays, so a source moved to another camera
+// still reads as a new error.
 func errKey(text string) string {
+	text = ffmpegAddr.ReplaceAllString(text, "${1}]")
 	return localEnd.ReplaceAllString(text, "->")
 }
 

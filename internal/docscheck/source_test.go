@@ -13,25 +13,42 @@ import (
 	"testing"
 )
 
-// The words a user reads in the program itself: alert bodies and log
-// lines (Go string literals in the runner, the web server and the
-// notifier), the pages (templates, outside their comments) and what the
-// page scripts and stylesheet put on screen (static files, outside their
-// comments). Code comments are for whoever works on it and may keep
-// theirs.
-var userTextDirs = []string{"internal/runner", "internal/web", "internal/notify"}
+// The words a user reads in the program itself: alert bodies, log lines,
+// errors and the text sent to Home Assistant (Go string literals in every
+// package that writes them), the pages (templates, outside their
+// comments) and what the page scripts and stylesheet put on screen
+// (static files, outside their comments). Code comments are for whoever
+// works on it and may keep theirs.
+var userTextDirs = []string{
+	"cmd/watchglass",
+	"internal/config",
+	"internal/hass",
+	"internal/history",
+	"internal/notify",
+	"internal/ocr",
+	"internal/runner",
+	"internal/source",
+	"internal/supervisor",
+	"internal/trigger",
+	"internal/web",
+}
+
+// dashes are the em dash and the en dash. Neither belongs in text a user
+// reads: use a colon, a comma, "to" or two sentences.
+const dashes = "\u2014\u2013"
 
 var (
 	tmplCommentRe = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
 	htmlCommentRe = regexp.MustCompile(`(?s)<!--.*?-->`)
 )
 
-// TestUserTextHasNoEmDash: no em dash in an alert body, a log line, a page
-// or a script's message. Use a colon, a comma or two sentences.
+// TestUserTextHasNoEmDash: no em dash or en dash in an alert body, a log
+// line, an error, a page or a script's message. Use a colon, a comma, "to"
+// or two sentences.
 func TestUserTextHasNoEmDash(t *testing.T) {
 	checked := 0
 	report := func(rel string, line int, text string) {
-		t.Errorf("%s:%d: em dash in text a user reads; use a colon, a comma or two sentences:\n%s", rel, line, text)
+		t.Errorf("%s:%d: em or en dash in text a user reads; use a colon, a comma, \"to\" or two sentences:\n%s", rel, line, text)
 	}
 	for _, dir := range userTextDirs {
 		err := filepath.WalkDir(filepath.Join(root, filepath.FromSlash(dir)), func(p string, d fs.DirEntry, err error) error {
@@ -51,7 +68,7 @@ func TestUserTextHasNoEmDash(t *testing.T) {
 			case strings.HasSuffix(name, ".go"):
 				checked++
 				for _, lit := range goStringLiterals(raw) {
-					if strings.ContainsRune(lit.text, '—') {
+					if strings.ContainsAny(lit.text, dashes) {
 						report(rel, lit.line, lit.text)
 					}
 				}
@@ -73,10 +90,10 @@ func TestUserTextHasNoEmDash(t *testing.T) {
 	}
 }
 
-// eachLineWithEmDash reports every line of src that has an em dash.
+// eachLineWithEmDash reports every line of src that has an em or en dash.
 func eachLineWithEmDash(rel string, src []byte, report func(string, int, string)) {
 	for i, l := range strings.Split(string(src), "\n") {
-		if strings.ContainsRune(l, '—') {
+		if strings.ContainsAny(l, dashes) {
 			report(rel, i+1, strings.TrimSpace(l))
 		}
 	}

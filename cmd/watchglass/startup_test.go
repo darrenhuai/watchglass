@@ -419,11 +419,24 @@ func TestListenErrorSkipsAPortHeldOnEveryInterface(t *testing.T) {
 // made to succeed, as Windows' loopback bind does beside a program on
 // 0.0.0.0:N, so only the connect can see that N is taken.
 func TestListenErrorConnectsToSeeAPortHeldOnEveryInterface(t *testing.T) {
-	held, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	// The hint looks at the ten ports after the one asked for, so the held
+	// port needs room after it: one near 65535 is kept open and another
+	// one taken.
+	var held net.Listener
+	for range 20 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		if l.Addr().(*net.TCPAddr).Port <= 65525 {
+			held = l
+			break
+		}
 	}
-	defer held.Close()
+	if held == nil {
+		t.Skip("every port the system handed out was near 65535")
+	}
 	n := held.Addr().(*net.TCPAddr).Port
 	orig := portFree
 	portFree = func(string) bool { return true }

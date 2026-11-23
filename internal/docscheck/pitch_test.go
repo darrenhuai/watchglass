@@ -1,6 +1,7 @@
 package docscheck
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -159,19 +160,38 @@ func TestAddonPitchMatchesReadme(t *testing.T) {
 	}
 }
 
-// TestPitchHasNoEmDash: the README, the install guide and the add-on's
-// pitch are written the way the owner writes, which is without em dashes.
+// TestPitchHasNoEmDash: the README, the docs, the examples' guides, the
+// add-on's pitch and the files a contributor reads are written the way the
+// owner writes, which is without em or en dashes.
 func TestPitchHasNoEmDash(t *testing.T) {
-	for _, rel := range []string{"README.md", "docs/install.md", "addon/DOCS.md", "addon/config.yaml"} {
+	rels := []string{"README.md", "CONTRIBUTING.md", "SECURITY.md", "addon/DOCS.md", "addon/README.md", "addon/config.yaml", "docker-compose.yml", ".github/pull_request_template.md"}
+	for _, dir := range []string{"docs", "examples", ".github/ISSUE_TEMPLATE"} {
+		filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".yml") || strings.HasSuffix(p, ".yaml")) {
+				rel, _ := filepath.Rel(root, p)
+				rels = append(rels, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+	}
+	checked := 0
+	for _, rel := range rels {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if os.IsNotExist(err) && rel != "README.md" && !strings.HasPrefix(rel, "docs/") {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		checked++
 		for i, l := range strings.Split(string(raw), "\n") {
-			if strings.ContainsRune(l, '—') {
-				t.Errorf("%s:%d: em dash; use a colon, a comma or two sentences:\n%s", rel, i+1, l)
+			if strings.ContainsAny(l, "\u2014\u2013") {
+				t.Errorf("%s:%d: em or en dash; use a colon, a comma, \"to\" or two sentences:\n%s", rel, i+1, l)
 			}
 		}
+	}
+	if checked < 20 {
+		t.Fatalf("checked %d files; the walk is looking in the wrong place", checked)
 	}
 }
 

@@ -1017,3 +1017,40 @@ func TestFailLogIgnoresTheLocalPort(t *testing.T) {
 		t.Errorf("after 10 min: %q %v", line, ok)
 	}
 }
+
+// ffmpeg puts its own memory address in each log line it writes, "[rtsp @
+// 0x55d0c0a1b2c0]", and every run has another one. A camera that fails the
+// same way each poll is one error to failLog: the first is logged, the
+// rest wait for the 10-minute line. Another ffmpeg error is still new.
+func TestFailLogIgnoresFFmpegAddresses(t *testing.T) {
+	at := time.Date(2026, 11, 22, 3, 0, 0, 0, time.UTC)
+	var f failLog
+	logged := func(text string) bool {
+		at = at.Add(30 * time.Second)
+		_, ok := f.failed(errors.New(text), at)
+		return ok
+	}
+	invalid := func(addr string) string {
+		return "grab: ffmpeg: exit status 183: [rtsp @ " + addr + "] Invalid data found when processing input"
+	}
+	if !logged(invalid("0x55d0c0a1b2c0")) {
+		t.Fatal("the first failure wasn't logged")
+	}
+	for _, addr := range []string{"0x5581e3c4d2c0", "0x55aa01b2c3d0", "000001d2c3b4a5c0"} {
+		if logged(invalid(addr)) {
+			t.Errorf("the same ffmpeg error with address %s was logged again", addr)
+		}
+	}
+	denied := func(dev, in string) string {
+		return "grab: ffmpeg: exit status 243: [video4linux2,v4l2 @ " + dev + "] Cannot open video device /dev/video0: Permission denied\n[in#0 @ " + in + "] Error opening input: Permission denied"
+	}
+	if !logged(denied("0x5a63b5035a00", "0x5a63b50870c0")) {
+		t.Error("another ffmpeg error wasn't logged")
+	}
+	if logged(denied("0x6b74c6146b00", "0x6b74c61981d0")) {
+		t.Error("the same permission error with new addresses was logged again")
+	}
+	if got, want := errKey(invalid("0x55d0c0a1b2c0")), "grab: ffmpeg: exit status 183: [rtsp @ ] Invalid data found when processing input"; got != want {
+		t.Errorf("errKey = %q, want %q", got, want)
+	}
+}
