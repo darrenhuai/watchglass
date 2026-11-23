@@ -95,7 +95,7 @@ release:
     ```
 
     Or download the archive for your system below, unpack it and run `./watchglass -demo`
-    in its folder (`.\watchglass -demo` in cmd).
+    in the folder that holds `watchglass` (`.\watchglass -demo` in cmd).
     On Windows you can also double-click `watchglass.exe`: it creates an empty
     `config.yaml` next to itself and opens the web UI. On Linux, in one line
     (it needs curl: `sudo apt install curl`):

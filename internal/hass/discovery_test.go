@@ -2,6 +2,7 @@ package hass
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,23 @@ func TestSyncSkipsSlugCollisions(t *testing.T) {
 	if !p.skipped["printer lcd"] {
 		t.Error("collided watch must be tracked as skipped for event publishing")
 	}
+}
+
+// The log line names the watch to rename: the skipped one. Renaming or
+// deleting the first one would hand its Home Assistant device, history
+// and Energy statistics included, to the second.
+func TestSlugCollisionLogNamesTheSkippedWatch(t *testing.T) {
+	var logged []string
+	fc := &fakeClient{}
+	p := NewPublisher(fc, mqttCfg(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+	p.Sync([]config.Watch{testWatch("Boiler (main)"), testWatch("boiler main")})
+	want := `mqtt: watch "boiler main" isn't sent to Home Assistant: its name gives the same ID, "boiler-main", as watch "Boiler (main)", which comes first. Rename "boiler main"`
+	for _, l := range logged {
+		if l == want {
+			return
+		}
+	}
+	t.Errorf("no line %q in the log:\n%s", want, strings.Join(logged, "\n"))
 }
 
 func TestSyncSameSlugRenamePreservesConfigs(t *testing.T) {

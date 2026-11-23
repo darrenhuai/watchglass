@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""fakecam.py — a fake HTTP snapshot camera for the watchglass demo rig.
+"""fakecam.py: a fake HTTP snapshot camera for the watchglass demo rig.
 
 Serves GET /snapshot.jpg, returning one of the six PNG frames in
 internal/demo/frames/printer/frame_0.png .. frame_5.png (the same frames
 the watchglass binary embeds for `watchglass -demo`). watchglass's HTTP source decodes the
 body by sniffing its magic bytes (image/Decode), not by URL extension or
-Content-Type, so serving PNG bytes at a ".jpg" path — the shape a lot of
-real IP cameras use — is intentional and works fine; we still send
+Content-Type, so serving PNG bytes at a ".jpg" path (the shape a lot of
+real IP cameras use) is intentional and works fine; we still send
 "Content-Type: image/png" because it costs nothing and is honest.
 
 Frame selection:
-  * Normal mode: frame = int(time.time() / period) % 6 — a free-running
+  * Normal mode: frame = int(time.time() / period) % 6, a free-running
     loop keyed off the wall clock, so the "printer" is always mid-job no
     matter when you start watchglass.
   * --once-complete: frame advances 0, 1, 2, 3, 4, 5 once, one frame per
@@ -19,7 +19,7 @@ Frame selection:
     the server, start watchglass, and the printer finishes exactly once.
   * --hold N: serve frame N forever. For scripted recordings: hold a
     mid-print frame while you frame the shot, then restart the server
-    with --once-complete for the finish — the free-running loop can hit
+    with --once-complete for the finish: the free-running loop can hit
     PRINT COMPLETE at an unscripted moment and fire the trigger early.
   * --bind ADDR: interface to listen on (default 127.0.0.1). Use 0.0.0.0
     to feed a watchglass running in a container, which reaches the host

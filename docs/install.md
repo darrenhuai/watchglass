@@ -156,7 +156,7 @@ watchglass reads every snapshot itself, so the CPU sets how often a watch can po
 
 ## go install and building from source
 
-You need Go 1.21 or newer. A Go older than the one watchglass's `go.mod` asks for downloads that Go and builds with it. If `GOTOOLCHAIN` is `local` (some Linux packages set it), it stops instead and says which Go it needs:
+You need Go 1.21 or newer. A Go older than the one watchglass's `go.mod` asks for downloads that Go and builds with it. If `GOTOOLCHAIN` is `local` (some Linux packages set it), it stops instead and says which Go it needs; put `GOTOOLCHAIN=auto` in front of the command to let it download that Go:
 
 ```bash
 go install github.com/darrenhuai/watchglass/cmd/watchglass@latest
@@ -167,7 +167,7 @@ That puts `watchglass` in `$(go env GOPATH)/bin`. From a clone:
 ```bash
 git clone https://github.com/darrenhuai/watchglass && cd watchglass
 go build ./cmd/watchglass
-go test ./...
+go test -timeout 20m ./...
 ```
 
 The build needs no C compiler (`CGO_ENABLED=0` works); the SQLite driver is pure Go. To run it from the clone without building: `go run ./cmd/watchglass -demo`.
@@ -203,7 +203,7 @@ systemctl start watchglass
 
 With `go install`, run the same `go install` line again.
 
-**Going back to an older version.** Put back the `config.yaml` you had before you updated (keep a copy of it when you update). An older version doesn't know the newer settings: it won't start with some of them and ignores the rest without a word. The versions before the `value` watch won't start with that watch type, or with the newer device classes and units, in `config.yaml`, and ignore `gate`, `letters`, `counter`, `max_rise`, `stale_after` and the other newer settings, so a gated meter reads every register, a counter becomes a plain measurement in Home Assistant, and a letters watch reads `?` again and stops matching. A watch starts fresh, so an alert whose condition still holds goes out once more, if you gave it a `gate` or `letters` after updating, or changed its camera, box, engine, pattern or another of the settings that [start a watch fresh](configuration.md#triggers). The history database works with both versions. A version from before the Problem sensor neither updates nor removes it, so Home Assistant keeps each watch's Problem sensor at its last state, even after you delete the watch. To remove one, publish an empty retained message to `homeassistant/binary_sensor/watchglass-<watch>/problem/config` (with your `discovery_prefix` in place of `homeassistant` if you changed it), for example with `mosquitto_pub -r -n -t <topic>`. `<watch>` is the watch's name in lower case, with each run of characters other than a to z, 0 to 9, `_` and `-` written as one `-`, and no `-` at either end: `Boiler (main)` is `boiler-main`.
+**Going back to an older version.** Put back the `config.yaml` you had before you updated (keep a copy of it when you update). An older version doesn't know the newer settings: it won't start with some of them and ignores the rest without a word. The versions before the `value` watch won't start with that watch type, or with the newer device classes and units, in `config.yaml`, and ignore `gate`, `letters`, `counter`, `max_rise`, `stale_after` and the other newer settings, so a gated meter reads every register, a counter becomes a plain measurement in Home Assistant, and a letters watch reads `?` again and stops matching. A watch starts fresh, so an alert whose condition still holds goes out once more, if you gave it a `gate` or `letters` after updating, or changed its camera, box, engine, pattern or another of the settings that [start a watch fresh](configuration.md#triggers). The history database works with both versions. A version from before the Problem sensor neither updates nor removes it, so Home Assistant keeps each watch's Problem sensor at its last state, even after you delete the watch. To remove one, publish an empty retained message to `homeassistant/binary_sensor/watchglass-<watch>/problem/config` (with your `discovery_prefix` in place of `homeassistant` if you changed it), for example with `mosquitto_pub -r -n -t <topic>`. `<watch>` is the watch's name in lower case, with each run of characters other than a to z, 0 to 9, `_` and `-` written as one `-`, and no `-` at either end: `Boiler (main)` is `boiler-main`. For a name with none of those characters, such as 电表, `<watch>` is `watch-` and eight letters and digits; the Problem sensor's MQTT info in Home Assistant shows its topic.
 
 ## Command-line flags
 

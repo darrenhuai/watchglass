@@ -472,8 +472,11 @@ func (p *Publisher) sync(watches []config.Watch) {
 			continue
 		}
 		if owner, clash := taken[slug]; clash {
-			// SlugClashes says the same, for the web UI.
-			p.logf("mqtt: watch %q isn't sent to Home Assistant: its name gives the same ID, %q, as watch %q. Rename one of them", w.Name, slug, owner)
+			// SlugClashes says the same, for the web UI. The skipped watch
+			// is the one to rename: deleting or renaming the first hands
+			// its device, history and Energy statistics included, to
+			// this one.
+			p.logf("mqtt: watch %q isn't sent to Home Assistant: its name gives the same ID, %q, as watch %q, which comes first. Rename %q", w.Name, slug, owner, w.Name)
 			nextSkipped[w.Name] = true
 			continue
 		}

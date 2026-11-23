@@ -387,7 +387,8 @@ func probeWatchglass(listen string) error {
 
 // listenError explains a failed listen. The common one is a port another
 // program (or another watchglass) already has, and the fix is a free one:
-// the first of the next ten ports that binds now. The hint names the flag,
+// the first of the next ten ports that is free now (probeHost says how it
+// is tried when listen is on every interface). The hint names the flag,
 // not a command line: "watchglass -listen ..." typed as it is fails in
 // PowerShell and in a Unix shell, where the binary is ./watchglass. With
 // demo (watchglass started with -demo) the flag keeps -demo, or following
@@ -408,16 +409,58 @@ func listenError(listen string, demo bool, err error) error {
 	if perr != nil || aerr != nil || n <= 0 || n > 65535 {
 		return errors.New(msg + "on a free port with " + flags)
 	}
+	probe, everywhere := probeHost(host)
 	for p := n + 1; p <= n+10 && p <= 65535; p++ {
-		if addr := net.JoinHostPort(host, strconv.Itoa(p)); portFree(addr) {
-			return errors.New(msg + "on a free port with " + flags + " " + addr)
+		ps := strconv.Itoa(p)
+		if !portFree(net.JoinHostPort(probe, ps)) {
+			continue
 		}
+		if everywhere && (portAnswers(net.JoinHostPort("127.0.0.1", ps)) || portAnswers(net.JoinHostPort("::1", ps))) {
+			continue
+		}
+		return errors.New(msg + "on a free port with " + flags + " " + net.JoinHostPort(host, ps))
 	}
-	// None of the ten binds: one past them, which wasn't tried.
+	// None of the ten is free: one past them, which wasn't tried.
 	if p := n + 11; p <= 65535 {
 		return errors.New(msg + "on another port, for example with " + flags + " " + net.JoinHostPort(host, strconv.Itoa(p)))
 	}
 	return errors.New(msg + "on another port with " + flags)
+}
+
+// probeHost is where listenError tries to bind the next ports for a
+// -listen host, and whether that host is every interface (no host, 0.0.0.0
+// or ::). For every interface the bind is tried on 127.0.0.1: binding every
+// interface, even for a moment, can raise a Windows Firewall prompt while
+// watchglass is exiting with an error, for a port it never uses. A loopback
+// bind alone isn't enough there: Windows lets 127.0.0.1:N bind while
+// another program listens on 0.0.0.0:N, and watchglass's own listen on
+// every interface would then fail the same way. So for every interface
+// listenError also counts a port as taken when a connect to it on loopback
+// is answered (portAnswers), as it is by a program listening on every
+// interface, IPv4 or IPv6. A program listening only on one other address
+// isn't seen. Any other host is tried as it is.
+func probeHost(host string) (probe string, everywhere bool) {
+	if host == "" {
+		return "127.0.0.1", true
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsUnspecified() {
+		return "127.0.0.1", true
+	}
+	return host, false
+}
+
+// portAnswers reports whether something accepts a connection on addr now.
+// A connect raises no firewall prompt. No answer within a short wait counts
+// as nothing there: on Windows a refused connect to loopback can take a
+// second or more to say so. A variable so a test can say which ports
+// answer.
+var portAnswers = func(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // portFree reports whether addr can be listened on now. A variable so a

@@ -6,8 +6,9 @@
 ./watchglass -demo
 ```
 
-Run it in the folder the archive unpacks into. In cmd on Windows, type
-`.\watchglass -demo`.
+Run it in the folder that holds the watchglass binary. On Windows, Extract
+All puts it in a second `watchglass_windows_amd64` folder inside the first.
+In cmd, type `.\watchglass -demo`.
 
 That's all it takes: just the binary, with no camera, no Python and no clone. It starts
 four fake cameras built into watchglass and a watch on each, then prints

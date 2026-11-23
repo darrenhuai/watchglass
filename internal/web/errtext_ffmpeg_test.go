@@ -77,8 +77,15 @@ func TestErrHintV4L2PermissionDenied(t *testing.T) {
 		t.Errorf("outside a container:\n got  %q\n want %q", got, want)
 	}
 	t.Setenv("WATCHGLASS_IN_CONTAINER", "1")
-	if got, want := errHint(denied), "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose."; got != want {
+	// After --group-add video the same words come back when the host's
+	// video group has another number than the image's, so the hint says
+	// the next step too, with the device the message names.
+	if got, want := errHint(denied), "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose. If you already did, the host's video group has another number: put the number that stat -c %g /dev/video0 prints in place of video."; got != want {
 		t.Errorf("in a container:\n got  %q\n want %q", got, want)
+	}
+	const denied2 = "grab: ffmpeg: exit status 243: [video4linux2,v4l2 @ 0x5a63b5035a00] Cannot open video device /dev/video2: Permission denied"
+	if got := errHint(denied2); !strings.HasSuffix(got, "put the number that stat -c %g /dev/video2 prints in place of video.") {
+		t.Errorf("in a container, /dev/video2: %q", got)
 	}
 	t.Setenv("SUPERVISOR_TOKEN", "x")
 	if got := errHint(denied); got != "" {
@@ -135,5 +142,62 @@ func TestErrHintV4L2MissingDevice(t *testing.T) {
 	}
 	if got := withHint(summarizeErr(missing), missing); !strings.HasPrefix(got, "ffmpeg couldn't read the stream: no such file or directory. Pass the camera into the container") {
 		t.Errorf("withHint = %q", got)
+	}
+}
+
+// An RTSP camera that never answers: the grab's deadline kills ffmpeg,
+// and source.FFmpeg says no frame came in time (ffmpeg.go noFrameInTime).
+// That reads as a timeout naming the camera, like an http camera's, not
+// as "exit status 1" (Windows) or "killed" (Linux).
+func TestSummarizeErrFFmpegNoFrameInTime(t *testing.T) {
+	cases := []struct{ name, msg, want string }{
+		{"windows", "no reading for 3 consecutive polls: grab: ffmpeg: no frame from rtsp://admin:xxxxx@192.0.2.1:554/stream in 20s: context deadline exceeded (exit status 1)",
+			"Timed out reaching 192.0.2.1:554"},
+		{"linux", "grab: ffmpeg: no frame from rtsp://192.0.2.1:554/stream in 10s: context deadline exceeded (signal: killed)",
+			"Timed out reaching 192.0.2.1:554"},
+		{"nothing listens (windows)", "grab: ffmpeg: no frame from rtsp://127.0.0.1:9852/stream in 20s: context deadline exceeded (exit status 1)",
+			"Timed out reaching 127.0.0.1:9852"},
+		{"a local device", "grab: ffmpeg: no frame from the device in 20s: context deadline exceeded (signal: killed)",
+			"Timed out"},
+	}
+	for _, c := range cases {
+		if got := withHint(summarizeErr(c.msg), c.msg); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A Windows camera (dshow:) that isn't there: ffmpeg's last line is "I/O
+// error", which read "i/O error", and the line that says what is wrong
+// was only in Technical detail.
+func TestDShowCameraThatIsNotThere(t *testing.T) {
+	const msg = "grab: ffmpeg: exit status 0xfffffffb: [in#0 @ 00000239796e8600] Could not find video device with name [Kitchen Cam] among source devices of type video.\n[in#0 @ 00000239796e83c0] Error opening input: I/O error\nError opening input file video=Kitchen Cam.\nError opening input files: I/O error"
+	want := "ffmpeg couldn't read the stream: I/O error. There is no camera called Kitchen Cam on this computer. ffmpeg -list_devices true -f dshow -i dummy lists the names it has."
+	if got := withHint(summarizeErr(msg), msg); got != want {
+		t.Errorf("\n got  %q\n want %q", got, want)
+	}
+}
+
+// lowerFirst lowers the capital of an ordinary word and leaves an acronym,
+// a name with a digit and "I" alone.
+func TestLowerFirst(t *testing.T) {
+	cases := map[string]string{
+		"I/O error":                   "I/O error",
+		"Error opening input":         "error opening input",
+		"HTTP 500":                    "HTTP 500",
+		"RTSP":                        "RTSP",
+		"A1 is off":                   "A1 is off",
+		"A device is not functioning": "a device is not functioning",
+		"I can't":                     "I can't",
+		"Ünknown":                     "ünknown",
+		"already lower":               "already lower",
+		"":                            "",
+		"X":                           "X",
+		"Invalid data found when processing input": "invalid data found when processing input",
+	}
+	for in, want := range cases {
+		if got := lowerFirst(in); got != want {
+			t.Errorf("lowerFirst(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
