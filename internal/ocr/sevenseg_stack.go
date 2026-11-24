@@ -181,8 +181,24 @@ const stackAspectRatio = 1.25
 // its top or bottom, as its cell is laid out: a "4" or a "7" of a fat font
 // stops a stroke short of the row and is no smaller digit. A cluster too
 // short for a digit (a minus, a speck) is judged against the row.
-func sizeRef(m bitmap, c blob, fInk float64, stroke, reach int) float64 {
+//
+// A "1" is judged against the row too: a single bar (loneBar) at least
+// fullOneFrac of the row tall that stops short of the row's top and of its
+// foot by no more than a "1" does (smallTopStrokes). Across the middle
+// columns of its top and bottom rows is its own bar, which barAcross takes
+// for a top and a bottom bar: such a "1" counted as a smaller digit, two
+// thirds of the row. On a slanted display the lean widens its bar's box past
+// wideCellFrac of that, and laid out as a full-width digit with no left
+// side, the top of the leaning bar lit the top bar's probes: 12.3 read 72.3.
+// A smaller "1" stands on the baseline with its top well under the row's,
+// and is judged as before.
+func sizeRef(m bitmap, c blob, inkTop, inkH, stroke, reach int) float64 {
+	fInk := float64(inkH)
 	if float64(c.h()) < tallCellFrac*fInk {
+		return fInk
+	}
+	short := smallTopStrokes * float64(stroke)
+	if float64(c.h()) >= fullOneFrac*fInk && float64(c.y0-inkTop) <= short && float64(inkTop+inkH-1-c.y1) <= short && loneBar(m, c, stroke) {
 		return fInk
 	}
 	h := c.h()
@@ -193,6 +209,185 @@ func sizeRef(m bitmap, c blob, fInk float64, stroke, reach int) float64 {
 		h += reach
 	}
 	return min(fInk, float64(h)/smallDigitFrac)
+}
+
+// fullOneFrac: a full-size "1" runs the row's height less a stroke and a
+// gap at either end, two thirds of it or more. A colon whose dots glowed
+// into one blob at a loose threshold is a single bar too, about half the
+// row tall, and read as a "1" it took the colon's place (1:15 read 1115.).
+const fullOneFrac = 0.6
+
+// loneBarStep: from one row of a lone bar to the next, either end of its
+// ink moves at most this many px or half a stroke, whichever is more,
+// besides what the steepest lean the decoder corrects (shearMax) moves it
+// over the rows between them. Blur and noise leave a bar's edges a pixel or
+// so ragged and round its ends off (by more pixels in an enlarged crop). A
+// digit's top, middle or bottom bar reaches half a digit's width past the
+// side bar it meets.
+const loneBarStep = 2
+
+// loneBarOdd: a lone bar may break the rule on this share of its rows, one
+// row at least. A speck of noise beside the bar, or in the gap between its
+// two bars, is a second run of ink or an end that jumps on a row or two:
+// 123 under heavy noise read 723. Every other digit breaks it on far more
+// rows: a 7 on every row under its top bar, a 4 on every row its two upper
+// side bars cross.
+const loneBarOdd = 0.1
+
+// loneBar reports whether cluster c is a single bar, upright or leaning,
+// as the two bars of a "1" are, a gap of blank rows between them or not:
+//   - no row holds a run of ink wider than two strokes;
+//   - each row holds one run, whose ends follow those of the last such row
+//     above it (loneBarStep). Where a bar ends (a row next to a blank row
+//     or the box's edge) it may be rounded off, narrower than a stroke, and
+//     the row next to it wider by the difference. So may the last row of a
+//     1's upper bar and the next row past the gap under it, both ends of a
+//     bar: flattened under heavy noise, a 1's upper bar tapered to a pixel
+//     over the gap, the row past it was a step and a half off, and 2713
+//     read 2773;
+//   - the middles of its rows stand on one straight line (below).
+//
+// Every other digit has rows with two runs of ink (its side bars), a top,
+// middle or bottom bar wider than a bar is thick, or rows where such a bar
+// ends well clear of the side bar it meets. A few odd rows are noise
+// (loneBarOdd), and don't move where the next row is expected.
+func loneBar(m bitmap, c blob, stroke int) bool {
+	type run struct{ y, x0, x1, n int }
+	var rows []run
+	maxRun := 2*stroke + loneBarStep
+	for y := c.y0; y <= c.y1; y++ {
+		r := run{y: y, x0: 0, x1: -1} // the row's widest run, and how many
+		for x := c.x0; x <= c.x1; {
+			if !m.at(x, y) {
+				x++
+				continue
+			}
+			x0 := x
+			for x <= c.x1 && m.at(x, y) {
+				x++
+			}
+			if x-x0 > maxRun {
+				// A top, middle or bottom bar: no noise is that wide.
+				return false
+			}
+			if r.n++; x-1-x0 > r.x1-r.x0 {
+				r.x0, r.x1 = x0, x-1
+			}
+		}
+		if r.n == 0 {
+			continue
+		}
+		rows = append(rows, r)
+	}
+	if len(rows) == 0 {
+		return false
+	}
+	// A bar is about as wide on every row, narrower only where its ends
+	// are rounded off. A small 7 whose top bar blurred into its side bar
+	// is one run a row too, its rows stepping along it, but on the top
+	// bar's rows half again as wide as the bar or more (the 7 of 498873 at
+	// 22 px, upright, read '?'). More such rows than noise makes (loneBarOdd)
+	// are a digit's bar.
+	var ws []int
+	for _, r := range rows {
+		if r.n == 1 {
+			ws = append(ws, r.x1-r.x0+1)
+		}
+	}
+	if len(ws) > 0 {
+		bar, wide := median(ws), 0
+		for _, w := range ws {
+			if 2*w > 3*bar+2 {
+				wide++
+			}
+		}
+		if wide > max(1, int(loneBarOdd*float64(c.h()))) {
+			return false
+		}
+	}
+	first := func(i int) bool { return i == 0 || rows[i-1].y < rows[i].y-1 }
+	last := func(i int) bool { return i == len(rows)-1 || rows[i+1].y > rows[i].y+1 }
+	step := math.Max(loneBarStep, float64(stroke)/2)
+	odd := max(1, int(loneBarOdd*float64(c.h())))
+	prev := -1
+	for i, r := range rows {
+		ok := r.n == 1
+		if ok && prev >= 0 {
+			p := rows[prev]
+			w, pw := r.x1-r.x0+1, p.x1-p.x0+1
+			tip := 0
+			if r.y == p.y+1 && (w < pw && last(i) || pw < w && first(prev)) || r.y > p.y+1 && last(prev) {
+				tip = max(0, stroke-min(w, pw))
+			}
+			tol := step + shearMax*float64(r.y-p.y) + float64(tip)
+			ok = math.Abs(float64(r.x0-p.x0)) <= tol && math.Abs(float64(r.x1-p.x1)) <= tol
+		}
+		if !ok {
+			if odd--; odd < 0 {
+				return false
+			}
+			continue
+		}
+		prev = i
+	}
+	if prev < 0 {
+		return false
+	}
+	// The middles of the bar's rows stand on one straight line, at some
+	// lean the decoder corrects, all but a few odd rows within a step of
+	// it. A small, blurred 3, 5 or 8 is one run a row too, each row a
+	// pixel or two off the one above, but its rows swing right along the
+	// side bars and back left along the top, middle and bottom bars (the
+	// leading 3 of 318139 at 22 px; a thermometer's small tenths 3 in a
+	// photo, enlarged; a small 3 after the point in a fat font at 60 px).
+	var ys, mids []float64
+	for _, r := range rows {
+		if r.n == 1 {
+			ys = append(ys, float64(r.y))
+			mids = append(mids, float64(r.x0+r.x1)/2)
+		}
+	}
+	keep := len(mids) - max(1, int(loneBarOdd*float64(c.h())))
+	if keep < 2 {
+		return true
+	}
+	res := make([]float64, len(mids))
+	for k := -loneBarLeans; k <= loneBarLeans; k++ {
+		lean := shearMax * float64(k) / loneBarLeans
+		for i := range mids {
+			res[i] = mids[i] - lean*ys[i]
+		}
+		sort.Float64s(res)
+		for i := 0; i+keep-1 < len(res); i++ {
+			if res[i+keep-1]-res[i] <= step {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// loneBarLeans: loneBar tries this many leans either side of upright, up
+// to shearMax, for the line its rows' middles stand on.
+const loneBarLeans = 15
+
+// inkBesideCluster reports whether cell k holds more ink outside its
+// cluster's box than a speck of half a stroke square: a bar the clustering
+// left out of the digit (a 3 whose top, middle and bottom bars the
+// threshold cut off from its side bars), which the probes rightly find lit.
+func inkBesideCluster(m bitmap, k cell, stroke int) bool {
+	limit := max(1, stroke*stroke/4)
+	n := 0
+	for y := max(0, k.y0); y <= min(m.h-1, k.y1); y++ {
+		for x := max(0, k.x0); x <= min(m.w-1, k.x1); x++ {
+			if m.at(x, y) && (x < k.c.x0 || x > k.c.x1 || y < k.c.y0 || y > k.c.y1) {
+				if n++; n > limit {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // fullDigits reports whether the row shows a full-size digit: a cluster at

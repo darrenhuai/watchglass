@@ -152,7 +152,7 @@ func readCrop(g grayImg) reading {
 		return reading{} // uniform (or empty) crop: nothing lit
 	}
 	best := readGray(g, thr, primary, frameCut{})
-	tail := best.tail
+	tail, lost := best.tail, best.lost
 	// A box drawn round the housing is read as if drawn on the window:
 	// the housing's own brightness would set the thresholds otherwise. The
 	// crop as drawn is read too, and the better reading wins: the ground
@@ -165,12 +165,12 @@ func readCrop(g grayImg) reading {
 		if thr, primary, ok := thresholdLevels(gw); ok {
 			if r := readGray(gw, thr, primary, cut); len(r.glyphs) > 0 && !dashesLose(r, best) && (r.score >= best.score || len(best.glyphs) == 0) {
 				r.offset(win.Min)
-				best, tail = r, r.tail
+				best, tail, lost = r, r.tail, r.lost
 			}
 		}
 	}
 	best = withTailPiece(withCutEdges(g, readSpans(g, withFlatLight(g, best))), g.w)
-	best = withEdgeJoined(keepTail(best, tail), g.w)
+	best = withEdgeJoined(keepLost(keepTail(best, tail), lost), g.w)
 	best.scale = max(1, g.scale)
 	return best
 }
@@ -695,6 +695,10 @@ type reading struct {
 	// readCrop keeps its '?' through the readings that replace this one
 	// (keepTail). Empty when there is none.
 	tail image.Rectangle
+	// lost is the ink of the digits another threshold level read surely
+	// where this reading has nothing (lostElsewhere); readCrop puts a '?'
+	// in for each one the second opinions didn't fill (keepLost).
+	lost []image.Rectangle
 	// lean is the shear readAt read this level at (0: upright). A glyph's
 	// cell (x0, x1) and x are in that level's de-sheared columns, so two
 	// levels read at different leans have different columns; cropH is the
@@ -745,6 +749,10 @@ type glyph struct {
 	// doubted: a '?' doubtElsewhere made of a weak last digit that another
 	// threshold level saw as something else (weakWhereUnread).
 	doubted bool
+	// oneBar: a '?' readCells made of a lone bar the probes spelled as
+	// another digit (a "1" or a 7, see readCells). Its bars are all there,
+	// so it is no evidence of ghosts (ghostEvidence).
+	oneBar bool
 }
 
 // digit reports whether the glyph is a cell (a digit, '-' or '?') rather
@@ -815,7 +823,7 @@ func (d *decoder) readLevels(bright bool) reading {
 	if d.g.letters {
 		cur = toplessConfirmed(cur, levels)
 	}
-	cur = doubtElsewhere(sureElsewhere(cur, levels, d.g.w), levels)
+	cur = lostElsewhere(doubtElsewhere(sureElsewhere(oneElsewhere(cur, levels), levels, d.g.w), levels), levels)
 	return withTailCell(withMissedPoint(cur, levels), levels, d.g.w)
 }
 
@@ -1097,7 +1105,7 @@ func ghostEvidence(loose, tight reading) bool {
 			continue
 		}
 		for _, l := range loose.glyphs {
-			if l.digit() && (l.ch == '8' || l.ch == '?') && l.ch != t.ch && overlapX(l, t) {
+			if l.digit() && (l.ch == '8' || l.ch == '?' && !l.oneBar) && l.ch != t.ch && overlapX(l, t) {
 				return true
 			}
 		}
@@ -1211,6 +1219,9 @@ func (r *reading) offset(p image.Point) {
 	}
 	if !r.tail.Empty() {
 		r.tail = r.tail.Add(p)
+	}
+	for i := range r.lost {
+		r.lost[i] = r.lost[i].Add(p)
 	}
 }
 
@@ -2719,7 +2730,7 @@ func layoutCells(m bitmap, clusters, points, colons, promoted []blob, stroke, in
 			continue
 		}
 		if full {
-			k.sizeRef = sizeRef(m, c, fInk, stroke, reach)
+			k.sizeRef = sizeRef(m, c, inkTop, inkH, stroke, reach)
 		}
 		k.wide = float64(c.w()) >= wideCellFrac*k.sizeRef
 		k.tall = float64(c.h()) >= tallCellFrac*fInk
@@ -3098,6 +3109,9 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			alt   byte
 			bits  uint8
 			blank bool
+			// oneBar: a lone bar the probes spelled as another digit
+			// (below), read '?' and scored as that digit.
+			oneBar bool
 		)
 		if nb, ok := sticksOut(k, cells); k.wide && k.tall && ok {
 			// More than a digit's ink: a unit sign or a mark on the glass
@@ -3132,6 +3146,22 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			ch, conf = '?', unsureConf
 		} else {
 			ch, conf, alt, bits, blank = classify(m, k, stroke, minRun)
+			if k.tall && ch >= '0' && ch <= '9' && ch != '1' && loneBar(m, k.c, stroke) && !inkBesideCluster(m, k, stroke) {
+				// One bar from top to foot, with nothing else in its cell,
+				// is a "1", or a 7 whose top bar a slant and blur ran into
+				// its side bar: any other bar a probe finds lit is the
+				// bar's own ink, and the probes can't tell the two apart.
+				// On a slanted display the top of a leaning 1 reaches into
+				// the top bar's probes when the cell is narrower than a
+				// full-size digit's or laid out as one with no left side:
+				// the tenths of 17.1 at 60 px read 7, and a bold leading 1
+				// read 789 for 10.0; read 1, a slanted 7.1 read 1.1. It
+				// reads '?', scored as the digit the probes spelled, so the
+				// threshold levels are weighed as before: scored as a '?',
+				// it lost to a level that didn't see the tenths at all,
+				// and 7.1 read 7.
+				ch, conf, alt, oneBar = '?', min(conf, unsureConf), 0, true
+			}
 			letterFits := func() bool {
 				return !k.small && (k.lower || k.tall && float64(k.c.h()) >= letterTallFrac*rowH) && !onEdge(m, k.c) && !besideBand(m, k, cells, max(stroke, int(bandReachFrac*rowH)), erased)
 			}
@@ -3167,8 +3197,8 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 		if blank {
 			continue
 		}
-		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars})
-		if ch == '?' {
+		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars, oneBar: oneBar})
+		if ch == '?' && !oneBar {
 			r.score -= 100
 		} else {
 			r.score += conf
