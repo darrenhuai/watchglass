@@ -134,7 +134,9 @@ dark (or light) empty face, nothing in between.
 
 - **Slant.** Many seven-segment fonts are italic, and a camera off to the
   side skews the digits further. The decoder expects upright bars; a mild
-  slant reads fine, a strong one starts losing the side segments. Mount
+  slant usually reads, but it can now and then read a wrong digit where
+  upright digits would read `?`, so check the reading against the display
+  with Test this region. A strong slant starts losing the side segments. Mount
   the camera as close to head-on as you can: for these displays a bar
   can go fully invisible off-axis, not just blurry.
 - **Neighbouring marks.** A colon between two digit groups is read and
