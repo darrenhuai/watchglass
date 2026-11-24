@@ -152,7 +152,7 @@ func readCrop(g grayImg) reading {
 		return reading{} // uniform (or empty) crop: nothing lit
 	}
 	best := readGray(g, thr, primary, frameCut{})
-	tail := best.tail
+	tail, lost := best.tail, best.lost
 	// A box drawn round the housing is read as if drawn on the window:
 	// the housing's own brightness would set the thresholds otherwise. The
 	// crop as drawn is read too, and the better reading wins: the ground
@@ -165,12 +165,12 @@ func readCrop(g grayImg) reading {
 		if thr, primary, ok := thresholdLevels(gw); ok {
 			if r := readGray(gw, thr, primary, cut); len(r.glyphs) > 0 && !dashesLose(r, best) && (r.score >= best.score || len(best.glyphs) == 0) {
 				r.offset(win.Min)
-				best, tail = r, r.tail
+				best, tail, lost = r, r.tail, r.lost
 			}
 		}
 	}
 	best = withTailPiece(withCutEdges(g, readSpans(g, withFlatLight(g, best))), g.w)
-	best = withEdgeJoined(keepTail(best, tail), g.w)
+	best = withEdgeJoined(keepLost(keepTail(best, tail), lost), g.w)
 	best.scale = max(1, g.scale)
 	return best
 }
@@ -695,6 +695,16 @@ type reading struct {
 	// readCrop keeps its '?' through the readings that replace this one
 	// (keepTail). Empty when there is none.
 	tail image.Rectangle
+	// lost is the ink of the digits another threshold level read surely
+	// where this reading has nothing (lostElsewhere); readCrop puts a '?'
+	// in for each one the second opinions didn't fill (keepLost).
+	lost []image.Rectangle
+	// lean is the shear readAt read this level at (0: upright). A glyph's
+	// cell (x0, x1) and x are in that level's de-sheared columns, so two
+	// levels read at different leans have different columns; cropH is the
+	// crop's height, for mapping a glyph's ink into them (inColumns).
+	lean  float64
+	cropH int
 }
 
 // dashesLose reports whether reading r, a row of dashes, gives way to
@@ -739,6 +749,10 @@ type glyph struct {
 	// doubted: a '?' doubtElsewhere made of a weak last digit that another
 	// threshold level saw as something else (weakWhereUnread).
 	doubted bool
+	// oneBar: a '?' readCells made of a lone bar the probes spelled as
+	// another digit (a "1" or a 7, see readCells). Its bars are all there,
+	// so it is no evidence of ghosts (ghostEvidence).
+	oneBar bool
 }
 
 // digit reports whether the glyph is a cell (a digit, '-' or '?') rather
@@ -809,7 +823,7 @@ func (d *decoder) readLevels(bright bool) reading {
 	if d.g.letters {
 		cur = toplessConfirmed(cur, levels)
 	}
-	cur = doubtElsewhere(sureElsewhere(cur, levels, d.g.w), levels)
+	cur = lostElsewhere(doubtElsewhere(sureElsewhere(oneElsewhere(cur, levels), levels, d.g.w), levels), levels)
 	return withTailCell(withMissedPoint(cur, levels), levels, d.g.w)
 }
 
@@ -903,13 +917,22 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		if n != 1 || p.ch != '.' {
 			continue
 		}
+		// The point's centre in cur's columns. The level that saw it may
+		// have been read at another lean (readAt measures each level on
+		// its own when the first showed none), and at a digit's foot that
+		// moves it by several pixels: an italic 4.7's point, touching the
+		// 4, landed inside the 4's cell and 4.7 read 47.
+		px := p.x
+		if r.lean != cur.lean {
+			px = inColumns(p.ink, cur.lean, cur.cropH)
+		}
 		// The glyphs either side of it. A doubtful point there
 		// (missedPoints) is this one, which the level saw.
 		before, after := -1, -1
 		for i, g := range cur.glyphs {
 			switch {
 			case g.doubt:
-			case g.x < p.x:
+			case g.x < px:
 				before = i
 			case after < 0:
 				after = i
@@ -924,10 +947,27 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		// not inside either: a level that fell apart can leave a piece of
 		// a digit's own bottom bar standing alone like a point.
 		b, a := cur.glyphs[before], cur.glyphs[after]
-		if p.x < float64(b.x1)-0.2*float64(b.x1-b.x0) || p.x > float64(a.x0)+0.2*float64(a.x1-a.x0) {
+		at := px
+		b0, b1, a0, a1 := float64(b.x0), float64(b.x1), float64(a.x0), float64(a.x1)
+		if cur.lean == 0 && r.lean != 0 {
+			// cur was read upright and the level measured a slant. cur's
+			// cells are then as wide as the slant, and a point run into
+			// its digit's foot stands inside the cell: a back-slanted
+			// 123.4's big point read 1234. So the point is judged in the
+			// level's own columns, against the two numerals' ink put in
+			// them. (The other way round, cur's cells are already in the
+			// columns of a lean: cur's.)
+			at = p.x
+			b0, b1 = inkColumns(b.ink, r.lean, cur.cropH)
+			a0, a1 = inkColumns(a.ink, r.lean, cur.cropH)
+		}
+		if at < b1-0.2*(b1-b0) || at > a0+0.2*(a1-a0) {
 			continue
 		}
 		p.conf = math.Min(p.conf, missedPointConf)
+		// It goes into cur, so it takes cur's columns.
+		shift := int(math.Round(px - p.x))
+		p.x, p.x0, p.x1 = px, p.x0+shift, p.x1+shift
 		glyphs := make([]glyph, 0, len(cur.glyphs)+1)
 		glyphs = append(glyphs, cur.glyphs[:before+1]...)
 		glyphs = append(glyphs, p)
@@ -940,6 +980,45 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		return cur
 	}
 	return cur
+}
+
+// inColumns is the centre of b, a rectangle in the crop's own coordinates,
+// in the de-sheared columns of a level read at lean s, h being the crop's
+// height: deshear moves row y right by its shift less the smallest shift,
+// and this takes the shift of b's middle row.
+func inColumns(b image.Rectangle, s float64, h int) float64 {
+	cx := float64(b.Min.X+b.Max.X-1) / 2
+	if s == 0 {
+		return cx
+	}
+	s = math.Max(-shearMax, math.Min(shearMax, s)) // as deshear clamps it
+	yc := h / 2
+	shift := func(y int) int { return int(math.Round(s * float64(y-yc))) }
+	minS := min(0, shift(0), shift(h-1))
+	return cx + float64(shift((b.Min.Y+b.Max.Y-1)/2)-minS)
+}
+
+// inkColumns is the first and last column, in the de-sheared columns of a
+// level read at lean s (h the crop's height), of a glyph slanted by s
+// whose ink in the crop's own coordinates is b: the inverse of toCrop,
+// which widens a glyph's box by its slant to cover every row of it. A box
+// narrower than its slant (a piece, not a glyph) gives its centre column
+// for both.
+func inkColumns(b image.Rectangle, s float64, h int) (x0, x1 float64) {
+	if s == 0 {
+		return float64(b.Min.X), float64(b.Max.X - 1)
+	}
+	s = math.Max(-shearMax, math.Min(shearMax, s)) // as deshear clamps it
+	yc := h / 2
+	shift := func(y int) int { return int(math.Round(s * float64(y-yc))) }
+	minS := min(0, shift(0), shift(h-1))
+	top, foot := shift(b.Min.Y), shift(b.Max.Y-1)
+	l, r := b.Min.X+max(top, foot)-minS, b.Max.X-1+min(top, foot)-minS
+	if r < l {
+		c := inColumns(b, s, h)
+		return c, c
+	}
+	return float64(l), float64(r)
 }
 
 // pick chooses between the readings at two thresholds of one polarity.
@@ -1026,7 +1105,7 @@ func ghostEvidence(loose, tight reading) bool {
 			continue
 		}
 		for _, l := range loose.glyphs {
-			if l.digit() && (l.ch == '8' || l.ch == '?') && l.ch != t.ch && overlapX(l, t) {
+			if l.digit() && (l.ch == '8' || l.ch == '?' && !l.oneBar) && l.ch != t.ch && overlapX(l, t) {
 				return true
 			}
 		}
@@ -1077,6 +1156,7 @@ func (d *decoder) readAt(level int, bright bool) reading {
 	}
 	r := decodeBitmap(m, blobs, d.wk)
 	r.dark = !bright
+	r.lean, r.cropH = s, d.g.h
 	if s != 0 {
 		r.toCrop(s, d.g.w, d.g.h)
 	}
@@ -1139,6 +1219,9 @@ func (r *reading) offset(p image.Point) {
 	}
 	if !r.tail.Empty() {
 		r.tail = r.tail.Add(p)
+	}
+	for i := range r.lost {
+		r.lost[i] = r.lost[i].Add(p)
 	}
 }
 
@@ -2647,7 +2730,7 @@ func layoutCells(m bitmap, clusters, points, colons, promoted []blob, stroke, in
 			continue
 		}
 		if full {
-			k.sizeRef = sizeRef(m, c, fInk, stroke, reach)
+			k.sizeRef = sizeRef(m, c, inkTop, inkH, stroke, reach)
 		}
 		k.wide = float64(c.w()) >= wideCellFrac*k.sizeRef
 		k.tall = float64(c.h()) >= tallCellFrac*fInk
@@ -3026,6 +3109,9 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			alt   byte
 			bits  uint8
 			blank bool
+			// oneBar: a lone bar the probes spelled as another digit
+			// (below), read '?' and scored as that digit.
+			oneBar bool
 		)
 		if nb, ok := sticksOut(k, cells); k.wide && k.tall && ok {
 			// More than a digit's ink: a unit sign or a mark on the glass
@@ -3060,6 +3146,22 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			ch, conf = '?', unsureConf
 		} else {
 			ch, conf, alt, bits, blank = classify(m, k, stroke, minRun)
+			if k.tall && ch >= '0' && ch <= '9' && ch != '1' && loneBar(m, k.c, stroke) && !inkBesideCluster(m, k, stroke) {
+				// One bar from top to foot, with nothing else in its cell,
+				// is a "1", or a 7 whose top bar a slant and blur ran into
+				// its side bar: any other bar a probe finds lit is the
+				// bar's own ink, and the probes can't tell the two apart.
+				// On a slanted display the top of a leaning 1 reaches into
+				// the top bar's probes when the cell is narrower than a
+				// full-size digit's or laid out as one with no left side:
+				// the tenths of 17.1 at 60 px read 7, and a bold leading 1
+				// read 789 for 10.0; read 1, a slanted 7.1 read 1.1. It
+				// reads '?', scored as the digit the probes spelled, so the
+				// threshold levels are weighed as before: scored as a '?',
+				// it lost to a level that didn't see the tenths at all,
+				// and 7.1 read 7.
+				ch, conf, alt, oneBar = '?', min(conf, unsureConf), 0, true
+			}
 			letterFits := func() bool {
 				return !k.small && (k.lower || k.tall && float64(k.c.h()) >= letterTallFrac*rowH) && !onEdge(m, k.c) && !besideBand(m, k, cells, max(stroke, int(bandReachFrac*rowH)), erased)
 			}
@@ -3095,8 +3197,8 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 		if blank {
 			continue
 		}
-		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars})
-		if ch == '?' {
+		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars, oneBar: oneBar})
+		if ch == '?' && !oneBar {
 			r.score -= 100
 		} else {
 			r.score += conf

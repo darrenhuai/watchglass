@@ -26,6 +26,9 @@ var segs = map[rune]string{
 	'A': "abcefg", 'b': "cdefg", 'C': "adef", 'c': "deg", 'd': "bcdeg", 'E': "adefg", 'F': "aefg",
 	'H': "bcefg", 'h': "cefg", 'J': "bcde", 'L': "def", 'n': "ceg", 'o': "cdeg", 'P': "abefg",
 	'r': "eg", 't': "defg", 'U': "bcdef", 'u': "cde", 'y': "bcdfg", 'O': "abcdef", 'S': "acdfg",
+	// A 7 drawn with a hook, its upper-left bar lit too, as some meters
+	// draw it (it reads 7).
+	'Z': "abcf",
 }
 
 // renderOpts drives the synthetic display renderer below. Every knob is
