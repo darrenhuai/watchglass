@@ -165,7 +165,7 @@ func (r *Runner) restoreCounter() {
 		// A rise held as too fast before the restart: a run that starts
 		// with about that value is held again, and keeps its since. The
 		// pace is per interval: a Save that changed the interval scales it.
-		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace, Seen: c.Held.Seen, First: c.Held.First}
+		h := trigger.HeldRise{Value: c.Held.Value, At: c.Held.At, OneReading: c.Held.OneReading, Over: c.Held.Over, Pace: c.Held.Pace, Seen: c.Held.Seen, First: c.Held.First, Per: c.Held.Per}
 		if c.Held.Per > 0 && c.Held.Per != r.baseIvl {
 			h.Pace *= float64(r.baseIvl) / float64(c.Held.Per)
 		}

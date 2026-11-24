@@ -35,10 +35,12 @@ const restoreFloor = 15 * time.Minute
 // doesn't: the display may have gone through a whole new event while
 // watchglass was off, and the restored fire time already holds a repeat
 // back until the cooldown ends, as it would have without the restart.
+// The slowest poll is max_interval, except on a watch that never slows
+// down (a counter with max_rise, PollsSteadily).
 func restoreWindow(w config.Watch) time.Duration {
 	d := restoreFloor
 	gap := time.Duration(w.Interval)
-	if m := time.Duration(w.MaxInterval); m > gap {
+	if m := time.Duration(w.MaxInterval); m > gap && !w.PollsSteadily() {
 		gap = m
 	}
 	if 2*gap > d {

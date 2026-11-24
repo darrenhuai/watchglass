@@ -333,11 +333,11 @@ func (r *Runner) buildReport(now time.Time) Report {
 // sameSpell reports whether a and b, the starts of two causes, are the
 // same moment as far as the polls can tell: within an interval and a half
 // of each other (the longer of interval and max_interval, which a poll
-// before the gate shut may have backed off to; the half covers the time a
-// poll takes).
+// before the gate shut may have backed off to, unless the watch never
+// backs off, PollsSteadily; the half covers the time a poll takes).
 func (r *Runner) sameSpell(a, b time.Time) bool {
 	gap := time.Duration(r.watch.Interval)
-	if m := time.Duration(r.watch.MaxInterval); m > gap {
+	if m := time.Duration(r.watch.MaxInterval); m > gap && !r.watch.PollsSteadily() {
 		gap = m
 	}
 	d := a.Sub(b)
