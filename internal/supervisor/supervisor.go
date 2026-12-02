@@ -51,12 +51,18 @@ type Supervisor struct {
 	// OnReport, when set, receives each watch's Report when it changes
 	// (report.go). Read at Start time.
 	OnReport func(watch string, rp runner.Report)
+	// OnStart, when set, hears how each start of a watch went: failed is
+	// nil when the watch is about to run, before any other hook hears of
+	// the new run. It is called under the supervisor's lock, so it must
+	// not block or call back (startfail.go).
+	OnStart func(watch string, failed *StartFailure)
 	// Drift holds each watch's position check (internal/drift) for the
 	// web UI; nil turns the checks off. Read at Start time.
 	Drift *drift.Board
 
 	mu      sync.Mutex
 	running map[string]*handle
+	failed  map[string]StartFailure // watches whose last start failed
 	store   *history.Store
 	reg     *state.Registry
 	engines ocr.Engines
@@ -78,6 +84,7 @@ func New(store *history.Store, reg *state.Registry, engines ocr.Engines, logf fu
 		NewSource: source.For,
 		Drift:     drift.NewBoard(),
 		running:   map[string]*handle{},
+		failed:    map[string]StartFailure{},
 		store:     store,
 		reg:       reg,
 		engines:   engines,
@@ -87,13 +94,23 @@ func New(store *history.Store, reg *state.Registry, engines ocr.Engines, logf fu
 }
 
 // Start launches one watch's poll loop. It errors if the watch is already
-// running or its configuration cannot build a runner.
+// running or its configuration cannot build a runner; the second is kept
+// as the reason it isn't running (StartFailure) and told to OnStart.
 func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.running[w.Name]; ok {
 		return fmt.Errorf("watch %q already running", w.Name)
 	}
+	err := s.start(ctx, w)
+	if err != nil {
+		s.noteStart(w.Name, err)
+	}
+	return err
+}
+
+// start is Start for a watch that isn't running, under s.mu.
+func (s *Supervisor) start(ctx context.Context, w config.Watch) error {
 	// A watch that isn't running has nothing in flight. Stop clears its
 	// "sending" mark too; this covers a first Start after a boot or a
 	// Start that failed before the watch ever ran.
@@ -255,6 +272,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	wctx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
 	s.running[name] = h
+	s.noteStart(name, nil)
 	go func() {
 		r.Run(wctx)
 		// Self-remove so Running() reflects reality even when the parent
@@ -308,8 +326,9 @@ func (s *Supervisor) Restart(ctx context.Context, w config.Watch) error {
 // main calls it at start-up and after every config change the web UI makes,
 // so a watch created later under an old name never inherits what its
 // namesake knew. It is one small DELETE; without a history store it does
-// nothing.
+// nothing more than forget why a watch that is gone didn't start.
 func (s *Supervisor) ForgetExcept(watches []config.Watch) {
+	s.forgetFailures(watches)
 	if s.store == nil {
 		return
 	}

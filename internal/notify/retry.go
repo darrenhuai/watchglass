@@ -71,13 +71,16 @@ func isSMTP(label string) bool {
 // unreachable is whether msg says the service couldn't be reached at all,
 // as against reached and said no: the connection was refused, reset or
 // dropped, it timed out, the name didn't resolve, there was no route. The
-// words are Go's and the operating systems' own, and ShortCause's.
+// words are Go's and the operating systems' own, and ShortCause's. Go's
+// "server closed idle connection" is a new connection that the other end
+// closed before it answered anything: a server still starting, or Docker's
+// port proxy while the container behind it isn't up yet.
 func unreachable(msg string) bool {
 	low := strings.ToLower(msg)
 	for _, w := range []string{
 		"refused", "no connection could be made",
 		"connection reset", "forcibly closed", "connection aborted", "was aborted",
-		"connection dropped", "broken pipe",
+		"connection dropped", "broken pipe", "server closed idle connection",
 		"timed out", "timeout", "deadline exceeded", "did not properly respond",
 		"no such host", "name resolution", "name or service not known", "server misbehaving",
 		"unreachable", "no route to host", "network is down",
@@ -166,7 +169,8 @@ func ShortCauseAt(label, msg string) string {
 	case strings.Contains(low, "connection reset"), strings.Contains(low, "forcibly closed"),
 		strings.Contains(low, "connection aborted"), strings.Contains(low, "was aborted"):
 		return "connection reset"
-	case eofRe.MatchString(low), strings.Contains(low, "broken pipe"), strings.Contains(low, "connection dropped"):
+	case eofRe.MatchString(low), strings.Contains(low, "broken pipe"), strings.Contains(low, "connection dropped"),
+		strings.Contains(low, "server closed idle connection"):
 		return "connection dropped"
 	case strings.Contains(low, "unreachable"), strings.Contains(low, "no route to host"), strings.Contains(low, "network is down"):
 		return "network unreachable"

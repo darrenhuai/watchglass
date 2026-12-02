@@ -42,7 +42,9 @@ func (p *Publisher) OnReport(watch string, rp Report) {
 		if p.slugs[watch] != slug {
 			return
 		}
-		p.applyReport(slug, rp)
+		if !p.isNotRunning(watch) {
+			p.applyReport(slug, rp)
+		}
 	})
 }
 
@@ -73,6 +75,11 @@ type problemState struct {
 // spell, so the watch stays offline. When it comes back, its last value
 // and reading are sent again: by then, the event of the same poll (queued
 // first) has set them from fresh readings.
+//
+// There is one thing Waiting doesn't leave as it is: a Problem that says
+// the watch isn't running (notrunning.go). It runs again, so the Problem
+// says there is no reading yet instead. It stays on, since the Value stays
+// unavailable until there is one.
 func (p *Publisher) applyReport(slug string, rp Report) {
 	avail := "online"
 	switch {
@@ -94,7 +101,10 @@ func (p *Publisher) applyReport(slug string, rp Report) {
 		p.setState(slug, "available", []byte(avail))
 	}
 	if rp.Waiting && !rp.Problem {
-		return
+		if !p.toldNotRunning(slug) {
+			return
+		}
+		rp.Problem, rp.Reason = true, startedAgain
 	}
 	ps := problemState{State: "OFF", Attributes: map[string]string{}}
 	if rp.Problem {

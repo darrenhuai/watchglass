@@ -66,6 +66,10 @@ func TestCheckExplainsEachBadURL(t *testing.T) {
 		{"ntfy:///topic", "No server", ""},
 		{"nope://x", `"nope" isn't a notification service`, ""},
 		{"discord://@123", "The discord URL doesn't work: token missing from config URL.", ""},
+		// An option shoutrrr doesn't know: say which, and which it takes.
+		{"discord://" + discordToken + "@123456789012345678?colour=red", "The discord URL has an option it doesn't take: colour. Its options are ", ""},
+		{"smtp://me:pw@mail.example.com:587/?from=a@example.com&to=b@example.com&bogus=1", "The smtp URL has an option it doesn't take: bogus. Its options are ", ""},
+		{"matrix://bot:pw@home.lan/?rooms=%23a:x&bogus=1", "The matrix URL has an option it doesn't take: bogus. Its options are disabletls, room, rooms, title.", ""},
 		{"generic+http://", "Put the server's address after generic+http://", ""},
 		{"just words", "It needs a service at the front", ""},
 		// The token is the part shoutrrr complains about; masked, it said
@@ -165,9 +169,7 @@ func TestLabelRedactScrubKeepCredentialsOut(t *testing.T) {
 // Each line of a list succeeds or fails on its own, and a failure names
 // its line and host, never the topic or the rest of the URL.
 func TestSendReportsFailuresPerLine(t *testing.T) {
-	var hits []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits = append(hits, r.URL.Path)
 		if strings.Contains(r.URL.Path, "missing") {
 			http.NotFound(w, r)
 			return

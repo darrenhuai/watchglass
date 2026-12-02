@@ -39,9 +39,10 @@ type Publisher struct {
 	mu      sync.RWMutex
 	slugs   map[string]string
 	skipped map[string]bool
-	// healthKnown says a slug has a health state in want, so OnEvent can
-	// tell without a job whether a reading still has to seed it. The
-	// worker writes it (under Lock) wherever want's health changes.
+	// healthKnown says a slug has a health state in want that isn't only
+	// there because its watch doesn't run (healthOff), so OnEvent can tell
+	// without a job whether a reading still has to seed it. The worker
+	// writes it (under Lock) wherever want's health changes.
 	healthKnown map[string]bool
 
 	// Worker-owned: only ever touched on the worker goroutine (Sync, the
@@ -68,6 +69,12 @@ type Publisher struct {
 	pendingClear map[string]bool
 	listed       bool
 	swept        map[string]bool
+	// healthOff are the slugs whose health is off because their watch
+	// doesn't run (notrunning.go), and notSent what sync last logged for
+	// each watch it doesn't send, so a watch is logged once, and again
+	// when its line changes or comes back after going away.
+	healthOff map[string]bool
+	notSent   map[string]string
 	// lastCfg is each slug's discovery configs (topic to JSON) as last
 	// built, kept until the slug is cleared, so a clear Home Assistant may
 	// have missed can be replayed with the config it needs (see cleared).
@@ -115,8 +122,11 @@ type Publisher struct {
 	// else would ever remove from Home Assistant. owners are the other
 	// clients' records by topic key; ownSent says this process has
 	// published its own record, and dupClient that another process with
-	// the same client_id overwrote it since.
+	// the same client_id overwrote it since. leftOver are the slugs whose
+	// Problem the broker holds from a watch that didn't start
+	// (onRetainedProblem).
 	strayMu   sync.Mutex
+	leftOver  map[string]bool
 	strays    map[string]map[string][]byte
 	owners    map[string]ownerRecord
 	ownSent   bool
@@ -156,6 +166,8 @@ type Publisher struct {
 	// connCh tells the worker the broker (re)connected (Reconnected);
 	// buffered to 1, so a burst of connects is one resync.
 	connCh chan struct{}
+	// startCh asks the worker for applyStarts; buffered to 1.
+	startCh chan struct{}
 	// connPending says a connect is waiting for its resync: until that has
 	// subscribed, a Sync only records the list (readBack).
 	connPending atomic.Bool
@@ -193,6 +205,7 @@ func newPublisher(cfg config.MQTT, logf func(string, ...any)) *Publisher {
 		optCfg: map[string]map[string]bool{}, pendingClear: map[string]bool{}, swept: map[string]bool{},
 		lastCfg: map[string]map[string][]byte{}, cleared: map[string]map[string][]byte{},
 		sweepSettle: straySettle, warned: map[string]bool{}, run: newRunID(),
+		healthOff: map[string]bool{}, notSent: map[string]string{}, leftOver: map[string]bool{},
 		strays:  map[string]map[string][]byte{},
 		reports: map[string]Report{},
 		owners:  map[string]ownerRecord{},
@@ -201,6 +214,7 @@ func newPublisher(cfg config.MQTT, logf func(string, ...any)) *Publisher {
 		haCh:    make(chan struct{}, 1),
 		syncCh:  make(chan []config.Watch, 1),
 		connCh:  make(chan struct{}, 1),
+		startCh: make(chan struct{}, 1),
 		jobs:    make(chan func(), 32),
 		quit:    make(chan struct{}),
 		done:    make(chan struct{}),
@@ -464,11 +478,20 @@ func (p *Publisher) sync(watches []config.Watch) {
 	nextSlugs := map[string]string{}
 	nextSkipped := map[string]bool{}
 	taken := map[string]string{} // slug -> first owner name
+	// A Sync runs at the start, after every save and on every connect: a
+	// watch it skips is logged when that is news (notSent).
+	notSent := map[string]string{}
+	skip := func(name, line string) {
+		if p.notSent[name] != line {
+			p.logf("%s", line)
+		}
+		notSent[name] = line
+		nextSkipped[name] = true
+	}
 	for _, w := range watches {
 		slug := Slug(w.Name)
 		if slug == "" {
-			p.logf("mqtt: watch %q has no usable slug; skipping", w.Name)
-			nextSkipped[w.Name] = true
+			skip(w.Name, fmt.Sprintf("mqtt: watch %q has no usable slug; skipping", w.Name))
 			continue
 		}
 		if owner, clash := taken[slug]; clash {
@@ -476,8 +499,7 @@ func (p *Publisher) sync(watches []config.Watch) {
 			// is the one to rename: deleting or renaming the first hands
 			// its device, history and Energy statistics included, to
 			// this one.
-			p.logf("mqtt: watch %q isn't sent to Home Assistant: its name gives the same ID, %q, as watch %q, which comes first. Rename %q", w.Name, slug, owner, w.Name)
-			nextSkipped[w.Name] = true
+			skip(w.Name, fmt.Sprintf("mqtt: watch %q isn't sent to Home Assistant: its name gives the same ID, %q, as watch %q, which comes first. Rename %q", w.Name, slug, owner, w.Name))
 			continue
 		}
 		taken[slug] = w.Name
@@ -497,6 +519,7 @@ func (p *Publisher) sync(watches []config.Watch) {
 			}
 		}
 	}
+	p.notSent = notSent
 	// Clear configs for watches that vanished (or lost their slug). A slug
 	// still claimed by any current watch must never be cleared, even if the
 	// watch *name* that claims it changed (e.g. a same-slug rename, or a
@@ -536,11 +559,18 @@ func (p *Publisher) sync(watches []config.Watch) {
 			p.pendingClear[slug] = true
 			delete(p.want, slug)
 			delete(p.sent, slug)
+			delete(p.healthOff, slug)
 			p.mu.Lock()
 			delete(p.healthKnown, slug)
 			p.mu.Unlock()
+			p.strayMu.Lock()
+			delete(p.leftOver, slug)
+			p.strayMu.Unlock()
 		}
 	}
+	// After the swap: a start that failed before it finds its watch here,
+	// and one that fails after it wakes the worker again.
+	p.applyStarts()
 	p.flushPendingClear(claimed, connected)
 }
 
@@ -1022,7 +1052,9 @@ func (p *Publisher) clearSlug(slug string) bool {
 // The subscriptions come before the configs go out, so the broker's
 // retained configs show what was there before this watchglass wrote over
 // them: another watchglass's config on one of its nodes is how it learns
-// that one has a watch of the same name (neighbours.go).
+// that one has a watch of the same name (neighbours.go). The retained
+// Problem of each watch is followed too, for one that says the watch
+// didn't start (notrunning.go).
 func (p *Publisher) resync() {
 	p.connPending.Store(false)
 	p.sent = map[string]map[string][]byte{}
@@ -1034,6 +1066,9 @@ func (p *Publisher) resync() {
 	p.nbMu.Lock()
 	p.nb.gen++
 	p.nbMu.Unlock()
+	p.strayMu.Lock()
+	p.leftOver = map[string]bool{}
+	p.strayMu.Unlock()
 	if s, ok := p.c.(subscriber); ok && p.c.Connected() {
 		p.followed = true
 		errOwners := s.Subscribe(p.ownersFilter(), p.onOwnerRecord)
@@ -1042,6 +1077,10 @@ func (p *Publisher) resync() {
 			p.logf("mqtt: can't read back discovery configs, so devices of watches removed while watchglass was stopped stay in Home Assistant: %v", err)
 		}
 		p.sweepOK = errOwners == nil && errConfigs == nil
+		// Without it, only a watch with stale_after that didn't start in
+		// an earlier run says so until its first reading in this one. The
+		// line above tells of a broker that won't let watchglass read.
+		_ = s.Subscribe(p.problemFilter(), p.onRetainedProblem)
 		for _, topic := range p.haStatusTopics() {
 			if err := s.Subscribe(topic, p.onHAStatus); err != nil {
 				p.logf("mqtt: can't follow Home Assistant's status on %s: %v", topic, err)

@@ -368,6 +368,8 @@ main:focus { outline: none; }
   color: var(--text);
   overflow-wrap: anywhere;
 }
+/* Why a stopped watch didn't start ends with what to do, so it is whole. */
+.status-detail-stopped .status-summary { display: block; -webkit-line-clamp: none; }
 
 /* errHint's advice under the sentence: what to try, not what broke, so
    it is quieter than the summary and never clamped. */

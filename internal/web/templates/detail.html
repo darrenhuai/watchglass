@@ -16,13 +16,15 @@
   {{with .HASkip}}<div id="ha-skip" class="drift-warn" role="note"><p class="drift-text">Home Assistant doesn't get this watch. Its name gives the same ID, <span class="mono">{{.Slug}}</span>, as the watch <a href="{{watchURL $.Base .Owner ""}}">{{.Owner}}</a>, which comes first in {{$.ConfigFile}} and keeps it. Home Assistant's ID for a watch is its name in lower case, keeping only a to z, 0 to 9, _ and -, with one dash in place of anything else between them. To send this one, give it a name whose ID differs, for example with a Latin word or another number: change it in {{$.ConfigFile}} and restart watchglass, or create it again under that name.</p></div>{{end}}
   {{/* The error in a sentence, with the full chain one click away. app.js
        keeps both in step with the Live poll (data-summary/data-message).
-       The sentence is clamped to two lines; its title carries the whole. */}}
-  <div id="status-detail" class="status-detail"{{if ne .Status.State "error"}} hidden{{end}}>
-    <p class="status-summary" title="{{shortErr .Status.Message}}">{{shortErr .Status.Message}}</p>
+       The sentence is clamped to two lines; its title carries the whole.
+       A watch that is stopped because its last start failed says why here
+       too, whole and with no detail behind it: it says what to fix. */}}
+  <div id="status-detail" class="status-detail{{if eq .Status.State "stopped"}} status-detail-stopped{{end}}"{{if not .Status.Summary}} hidden{{end}}>
+    <p class="status-summary" title="{{.Status.Summary}}">{{.Status.Summary}}</p>
     {{/* Advice the summary can't carry in two lines (errHint): for now, a
          refused 127.0.0.1 camera from inside Docker or WSL. */}}
     <p class="status-hint"{{if not (errHint .Status.Message)}} hidden{{end}}>{{errHint .Status.Message}}</p>
-    <details class="tech-detail">
+    <details class="tech-detail"{{if not .Status.Message}} hidden{{end}}>
       <summary>Technical detail</summary>
       <p class="tech-raw mono">{{.Status.Message}}</p>
     </details>

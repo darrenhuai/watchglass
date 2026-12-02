@@ -569,11 +569,30 @@ func friendlyConfigError(err error) fieldError {
 	return fieldError{"", upperFirst(bare)}
 }
 
-// friendlyStartError is the reason a saved watch didn't start, without the
-// "watch "name":" prefix and shoutrrr's URL-list wrapper.
+// quotedInputRe finds the source or the camera header quoted in a source
+// error: either can hold a password, and neither helps say what is wrong.
+var quotedInputRe = regexp.MustCompile(`\b(source|header) "(?:[^"\\]|\\.)*"`)
+
+// StartReason is why a watch's start failed, as Home Assistant's Problem
+// says it after "not running: ": the reason the pages give
+// (friendlyStartError), worded to follow on.
+func StartReason(err error) string {
+	return strings.TrimSuffix(lowerFirst(friendlyStartError(err)), ".")
+}
+
+// friendlyStartError is the reason a watch didn't start, without the
+// "watch "name":" prefix and shoutrrr's URL-list wrapper. It goes on the
+// pages and to Home Assistant, so it never holds a password or token:
+// notify.NewShoutrrr names a line by its host only, and what is quoted
+// from a source or header is left out.
 func friendlyStartError(err error) string {
 	msg := watchPrefix.ReplaceAllString(strings.TrimSpace(err.Error()), "")
+	gate := strings.HasPrefix(msg, "gate: ")
 	switch {
+	case gate && errors.Is(err, ocr.ErrNoTesseract):
+		return "The gate is read with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Gate engine."
+	case gate && errors.Is(err, ocr.ErrNoRapidOCR):
+		return "The gate is read with rapidocr, and no Python with the rapidocr package was found. Run pip install rapidocr onnxruntime and restart watchglass, or switch Gate engine."
 	case errors.Is(err, ocr.ErrNoTesseract):
 		return "This trigger type reads text with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to sevenseg or rapidocr."
 	case errors.Is(err, ocr.ErrNoRapidOCR):
@@ -585,9 +604,11 @@ func friendlyStartError(err error) string {
 		}
 		return "A notify URL can't be used: " + innermost(notifyWrapRe.ReplaceAllString(strings.TrimPrefix(msg, "notify: "), "")) + "."
 	case strings.HasPrefix(msg, "source: "):
-		return "The source can't be used: " + strings.TrimSuffix(innermost(strings.TrimPrefix(msg, "source: ")), ".") + "."
+		why := watchPrefix.ReplaceAllString(strings.TrimPrefix(msg, "source: "), "")
+		why = source.RedactText(quotedInputRe.ReplaceAllString(why, "$1"))
+		return "The source can't be used: " + strings.TrimSuffix(why, ".") + "."
 	}
-	return upperFirst(msg)
+	return upperFirst(source.RedactText(msg))
 }
 
 func joinOr(items []string) string {
@@ -696,6 +717,10 @@ func deliveryCause(msg, label string) string {
 	scheme, _, _ := strings.Cut(label, "://")
 	scheme, _, _ = strings.Cut(scheme, "+")
 	switch {
+	case strings.Contains(low, "proxyconnect"):
+		// Go's error when the proxy (HTTPS_PROXY, HTTP_PROXY) couldn't be
+		// reached: the advice is about the proxy, not the service's port.
+		return "couldn't be reached through the proxy set in HTTPS_PROXY or HTTP_PROXY (" + notify.ShortCause(msg) + "). Check that the proxy is running."
 	case strings.Contains(low, "gave http response to https client"),
 		strings.Contains(low, "first record does not look like a tls handshake"):
 		if alt := deliverySchemes[scheme]; alt != "" {

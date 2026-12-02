@@ -52,6 +52,7 @@ type target struct {
 	url    string // as configured, for scrubbing errors
 	ntfy   string // the ntfy HTTP endpoint, or ""
 	sender *router.ServiceRouter
+	login  *matrixLogin // for a Matrix line with a user and a password, or nil
 }
 
 // Shoutrrr is a Notifier backed by the shoutrrr library, fanning out a
@@ -80,15 +81,31 @@ func NewShoutrrr(urls []string) (*Shoutrrr, error) {
 		if n := ntfyTarget(u); n != "" {
 			t.ntfy = n
 		} else {
-			r, err := shoutrrr.CreateSender(u)
-			if err != nil {
+			if err := t.newSender(); err != nil {
 				return nil, fmt.Errorf("line %d (%s): %s", t.line, t.label, initProblem(err, u))
 			}
-			t.sender = r
 		}
 		s.targets = append(s.targets, t)
 	}
 	return s, nil
+}
+
+// newSender makes the line's shoutrrr router. It contacts no server: in
+// shoutrrr v0.17.1 only Matrix does when its sender is made, to log in,
+// and watchglass does that at the first send (matrix.go).
+func (t *target) newSender() error {
+	var err error
+	if p, ok := matrixUser(t.url); ok {
+		t.login = matrixLoginFor(p)
+		t.sender, err = shoutrrr.CreateSenderWithOptions(types.SenderOptions{HTTPClient: matrixHTTP{t.login}}, matrixSenderURL(p))
+		return err
+	}
+	var opts types.SenderOptions
+	if scheme, _, _ := strings.Cut(strings.TrimSpace(t.url), ":"); strings.EqualFold(scheme, "telegram") {
+		opts.HTTPClient = telegramClient
+	}
+	t.sender, err = shoutrrr.CreateSenderWithOptions(opts, t.url)
+	return err
 }
 
 // initProblem is shoutrrr's reason a URL can't be used, without the
@@ -188,10 +205,25 @@ func (s *Shoutrrr) SendLine(ctx context.Context, line int, title, body string, p
 	if t.ntfy != "" {
 		err = ntfySend(ctx, t.ntfy, title, body, png)
 	} else {
-		err = errors.Join(t.sender.Send(body, &types.Params{"title": title})...)
+		err = t.send(ctx, title, body)
 	}
 	if err == nil {
 		return nil
 	}
 	return errors.New(Scrub(err.Error(), []string{t.url}))
+}
+
+// send delivers through the line's shoutrrr router, which gives up after
+// 10 s. A line that logs in does that first, so the login doesn't use up
+// the message's 10 s: the router can't stop a send it gave up on, and one
+// that then gets through arrives twice.
+func (t *target) send(ctx context.Context, title, body string) error {
+	if t.login != nil {
+		lctx, cancel := context.WithTimeout(ctx, matrixTimeout)
+		defer cancel()
+		if _, err := t.login.get(lctx, ""); err != nil {
+			return fmt.Errorf("matrix: %w", err)
+		}
+	}
+	return errors.Join(t.sender.Send(body, &types.Params{"title": title})...)
 }

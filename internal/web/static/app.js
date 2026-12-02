@@ -711,9 +711,11 @@
   // stage already says the same thing, so the placeholder then shows only
   // its heading; syncSnapCause re-renders when the header shows or hides.
   var snapCause = null, snapCauseHeader = null;
+  // A stopped watch's header says why it didn't start, which isn't why
+  // there is no picture.
   function headerShowsError() {
     var header = document.getElementById("status-detail");
-    return !!header && !header.hidden;
+    return !!header && !header.hidden && !header.classList.contains("status-detail-stopped");
   }
   function syncSnapCause() {
     if (!snapError || !snapCause) return;
@@ -1448,7 +1450,12 @@
       var hintEl = statusDetail.querySelector(".status-hint");
       if (hintEl && hintEl.textContent !== (hint || "")) hintEl.textContent = hint || "";
       if (hintEl) hintEl.hidden = !hint;
-      statusDetail.hidden = state !== "error";
+      // A stopped watch's reason (its last start failed) is the whole of
+      // it: not clamped, and no detail behind it.
+      var detail = statusDetail.querySelector(".tech-detail");
+      if (detail) detail.hidden = !message;
+      statusDetail.classList.toggle("status-detail-stopped", state === "stopped");
+      statusDetail.hidden = !summary;
       syncSnapCause();
     }
     // A placeholder that was amber ("no frame from camera") turns red once
@@ -1478,7 +1485,7 @@
     if (heard === null) { heard = now; return false; }
     var newFire = firedTs !== "" && firedTs !== heard.firedTs;
     if (ds.state !== heard.state) {
-      announce(STATE_WORDS[ds.state] ? STATE_WORDS[ds.state] + (ds.state === "error" ? (ds.summary || "") : "") : ds.state);
+      announce(STATE_WORDS[ds.state] ? STATE_WORDS[ds.state] + (ds.state === "error" ? (ds.summary || "") : ds.state === "stopped" && ds.summary ? " " + ds.summary : "") : ds.state);
     } else if (newFire) {
       announce("Fired: " + (reading || ""));
     } else if (now.delivery === "failed" && heard.delivery !== "failed") {

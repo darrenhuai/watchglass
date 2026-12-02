@@ -19,6 +19,10 @@ func TestTransient(t *testing.T) {
 		{"got unexpected HTTP status: 503 Service Unavailable", true},
 		{"read tcp: wsarecv: An existing connection was forcibly closed by the remote host.", true},
 		{"unexpected EOF", true},
+		// A new connection closed before any answer (a server starting up,
+		// Docker's port proxy before the container is up).
+		{`matrix: failed to get login flows: executing GET request: Get "http://127.0.0.1:8008": http: server closed idle connection`, true},
+		{`Post "http://h/hook": http: server closed idle connection`, true},
 		{"ntfy: status 404", false},
 		{"ntfy: status 401", false},
 		{"ntfy: status 403", false},
@@ -95,6 +99,7 @@ func TestShortCauseAndDescribe(t *testing.T) {
 		{"something the library said: with a part at the end", "with a part at the end", "ntfy+http://127.0.0.1:8669 answered: with a part at the end"},
 		{"failed to send telegram notification: Too Many Requests: retry after 35", "rate limited", "ntfy+http://127.0.0.1:8669 answered: rate limited"},
 		{"read tcp 10.0.0.2:51000->10.0.0.9:80: wsarecv: An established connection was aborted by the software in your host machine.", "connection reset", "couldn't reach ntfy+http://127.0.0.1:8669 (connection reset)"},
+		{`Put "http://127.0.0.1:8669": http: server closed idle connection`, "connection dropped", "couldn't reach ntfy+http://127.0.0.1:8669 (connection dropped)"},
 	} {
 		if got := ShortCause(c.msg); got != c.short {
 			t.Errorf("ShortCause(%q) = %q, want %q", c.msg, got, c.short)

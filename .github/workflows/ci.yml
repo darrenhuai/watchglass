@@ -22,7 +22,7 @@ jobs:
       - name: Known vulnerabilities (stdlib and modules)
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Race (cgo available here)
-        run: go test -race ./internal/state ./internal/supervisor ./internal/hass
+        run: go test -race ./internal/state ./internal/supervisor ./internal/hass ./internal/notify ./internal/source ./internal/trigger ./internal/history
   test-windows:
     runs-on: windows-latest
     steps:
