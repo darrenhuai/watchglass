@@ -376,11 +376,20 @@ var localEnd = regexp.MustCompile(`(\[[0-9A-Za-z:.%_-]*\]|[0-9]{1,3}(\.[0-9]{1,3
 // as a new error every poll.
 var ffmpegAddr = regexp.MustCompile(`(\[[^\]@\s]+ @ )(?:0x)?[0-9A-Fa-f]+\]`)
 
+// noFrameTail matches what ffmpeg had printed when a grab ran out of
+// time, the brackets at the end of "ffmpeg: no frame from rtsp://cam/ in
+// 20s: context deadline exceeded (...)". For a stream ffmpeg can't decode
+// that differs with every poll: which frames it saw, and their numbers.
+var noFrameTail = regexp.MustCompile(`(?s)(ffmpeg: no frame from .+?: context deadline exceeded) \(.*`)
+
 // errKey is the error text failLog compares: text with the local end of
-// a connection (localEnd) and ffmpeg's addresses (ffmpegAddr) left out.
-// The camera's own address stays, so a source moved to another camera
-// still reads as a new error.
+// a connection (localEnd), ffmpeg's addresses (ffmpegAddr) and what it
+// printed before a grab ran out of time (noFrameTail) left out. The
+// camera's own address and the time limit stay, so a source moved to
+// another camera still reads as a new error. The line that is logged has
+// the whole text.
 func errKey(text string) string {
+	text = noFrameTail.ReplaceAllString(text, "${1}")
 	text = ffmpegAddr.ReplaceAllString(text, "${1}]")
 	return localEnd.ReplaceAllString(text, "->")
 }

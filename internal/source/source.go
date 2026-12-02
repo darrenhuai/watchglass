@@ -315,8 +315,13 @@ func (h *HTTPSnapshot) digestRetry(ctx context.Context, resp *http.Response, sen
 // error quotes the request URL with only a user:password@ masked, so a
 // login in the query string (?user=&password=) would be printed in clear.
 // The text is masked here and the original kept underneath, so errors.Is
-// still sees a context deadline or ErrCertNotTrusted.
+// still sees a context deadline or ErrCertNotTrusted. A login Go can't
+// read gets words about that instead (unreadableLogin): the error's own
+// would name part of the password.
 func (h *HTTPSnapshot) fail(label string, err error) error {
+	if unreadableLogin(h.URL) != "" || unparsedLogin(h.URL, err) {
+		return &redactedError{msg: "snapshot " + label + encodeLogin, err: err}
+	}
 	text := RedactText(err.Error(), h.URL)
 	var cv *tls.CertificateVerificationError
 	var ua x509.UnknownAuthorityError
@@ -330,30 +335,30 @@ func (h *HTTPSnapshot) fail(label string, err error) error {
 
 // loginParams are the query parameters some cameras take the login in
 // instead of user:password@ (Reolink's ?user=&password=, Foscam's
-// usr/pwd), plus the token-style ones. A URL with one carries a login
-// (LoginInURL), and the ones in secretParams hold the password, masked
-// wherever the URL is shown (RedactURL, RedactText). StripLogin takes
-// them all out, so the runner's Fingerprint sees the same camera whatever
-// the login: one list, so a token counts as a login everywhere or nowhere.
+// usr/pwd), plus the token-style ones. StripLogin takes them all out, so
+// the runner's Fingerprint sees the same camera whatever the login.
+//
+// Don't add to this list. A name added here changes the Fingerprint of
+// every watch whose URL has it, and that watch then forgets on the upgrade
+// that it already alerted. Passwords are masked by their own, longer list
+// (secretNameRe in redact.go), which can grow.
 var loginParams = map[string]bool{
 	"user": true, "username": true, "usr": true, "login": true,
 	"password": true, "pass": true, "passwd": true, "pwd": true,
 	"token": true, "apikey": true, "api_key": true,
 }
 
-var secretParams = map[string]bool{
-	"password": true, "pass": true, "passwd": true, "pwd": true,
-	"token": true, "apikey": true, "api_key": true,
-}
-
 // LoginInURL reports whether u carries a login: a user in its userinfo
-// (http://user:password@camera/) or a login query parameter
-// (http://camera/cgi?user=admin&password=...).
+// (http://user:password@camera/), a login query parameter
+// (http://camera/cgi?user=admin&password=...), or a password anywhere
+// else RedactURL masks one (rtsp://camera/user=admin&password=...). The
+// web UI's advice on a refused login goes by it; nothing that is saved
+// does.
 func LoginInURL(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	if u.User != nil {
+	if u.User != nil || hasSecretParam(u.String()) {
 		return true
 	}
 	for k := range u.Query() {
@@ -364,9 +369,9 @@ func LoginInURL(u *url.URL) bool {
 	return false
 }
 
-// StripLogin removes the login from u: its userinfo and every login query
-// parameter (the same ones LoginInURL counts). It reports whether anything
-// was removed. The rest of the query keeps its order and spelling.
+// StripLogin removes the login from u: its userinfo and every query
+// parameter in loginParams. It reports whether anything was removed. The
+// rest of the query keeps its order and spelling.
 func StripLogin(u *url.URL) bool {
 	if u == nil {
 		return false
@@ -392,42 +397,6 @@ func StripLogin(u *url.URL) bool {
 	}
 	u.RawQuery = strings.Join(kept, "&")
 	return changed
-}
-
-// RedactURL is raw for an error message or a page, with the password
-// masked: "user:xxxxx@" the way url.Redacted writes it, and
-// "password=xxxxx" for one in the query string. The rest is left as
-// written, so the message still names the camera and the user.
-func RedactURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return raw
-	}
-	u.RawQuery = redactQuery(u.RawQuery)
-	return u.Redacted()
-}
-
-// redactQuery masks the value of every secretParams parameter in a raw
-// query string, keeping the order and spelling of the rest.
-func redactQuery(q string) string {
-	if q == "" {
-		return q
-	}
-	parts := strings.Split(q, "&")
-	for i, p := range parts {
-		k, _, has := strings.Cut(p, "=")
-		if !has {
-			continue
-		}
-		name, err := url.QueryUnescape(k)
-		if err != nil {
-			name = k
-		}
-		if secretParams[strings.ToLower(name)] {
-			parts[i] = k + "=xxxxx"
-		}
-	}
-	return strings.Join(parts, "&")
 }
 
 // firstPart decodes the first frame of a multipart stream. The declared

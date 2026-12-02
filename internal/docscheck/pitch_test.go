@@ -1,10 +1,10 @@
 package docscheck
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -161,37 +161,135 @@ func TestAddonPitchMatchesReadme(t *testing.T) {
 }
 
 // TestPitchHasNoEmDash: the README, the docs, the examples' guides, the
-// add-on's pitch and the files a contributor reads are written the way the
-// owner writes, which is without em or en dashes.
+// add-on's pitch, the release page and the files a contributor reads are
+// written the way the owner writes, which is without em or en dashes. Only
+// files git tracks count (pitchFiles), and only what a reader sees: an
+// HTML comment in Markdown isn't shown, and of .goreleaser.yaml only the
+// text it puts on the release page is.
 func TestPitchHasNoEmDash(t *testing.T) {
-	rels := []string{"README.md", "CONTRIBUTING.md", "SECURITY.md", "addon/DOCS.md", "addon/README.md", "addon/config.yaml", "docker-compose.yml", ".github/pull_request_template.md"}
-	for _, dir := range []string{"docs", "examples", ".github/ISSUE_TEMPLATE"} {
-		filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".md") || strings.HasSuffix(p, ".yml") || strings.HasSuffix(p, ".yaml")) {
-				rel, _ := filepath.Rel(root, p)
-				rels = append(rels, filepath.ToSlash(rel))
-			}
-			return nil
-		})
+	rels := pitchFiles(trackedFiles(t))
+	if !slices.Contains(rels, "README.md") || !slices.Contains(rels, "docs/install.md") {
+		t.Fatalf("README.md or docs/install.md isn't among the files checked: %v", rels)
 	}
 	checked := 0
 	for _, rel := range rels {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if os.IsNotExist(err) && rel != "README.md" && !strings.HasPrefix(rel, "docs/") {
-			continue
+		if os.IsNotExist(err) {
+			continue // deleted in the working tree, not yet in the index
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		checked++
-		for i, l := range strings.Split(string(raw), "\n") {
-			if strings.ContainsAny(l, "\u2014\u2013") {
-				t.Errorf("%s:%d: em or en dash; use a colon, a comma, \"to\" or two sentences:\n%s", rel, i+1, l)
-			}
+		switch {
+		case strings.HasSuffix(rel, ".md"):
+			raw = markdownText(raw)
+		case rel == ".goreleaser.yaml":
+			raw = releaseText(t, raw)
+		}
+		for _, l := range dashLines(raw) {
+			t.Errorf("%s:%d: em or en dash; use a colon, a comma, \"to\" or two sentences:\n%s", rel, l.line, l.text)
 		}
 	}
 	if checked < 20 {
 		t.Fatalf("checked %d files; the walk is looking in the wrong place", checked)
+	}
+}
+
+// pitchFiles is which of files (the repository's, as trackedFiles lists
+// them) people read as they are: the README and the files beside it, the
+// docs, the examples (the demo camera's --help is its docstring, and the
+// systemd unit's Description is what systemctl shows), the issue and pull
+// request forms, the add-on's pages and the release page's text.
+func pitchFiles(files []string) []string {
+	top := []string{"README.md", "CONTRIBUTING.md", "SECURITY.md", "addon/DOCS.md", "addon/README.md", "addon/config.yaml",
+		"docker-compose.yml", ".github/pull_request_template.md", ".goreleaser.yaml"}
+	var out []string
+	for _, f := range files {
+		ext := filepath.Ext(f)
+		switch {
+		case slices.Contains(top, f):
+		case strings.HasPrefix(f, "docs/") || strings.HasPrefix(f, ".github/ISSUE_TEMPLATE/"):
+			if ext != ".md" && ext != ".yml" && ext != ".yaml" {
+				continue
+			}
+		case strings.HasPrefix(f, "examples/"):
+			if ext != ".md" && ext != ".yml" && ext != ".yaml" && ext != ".py" && ext != ".service" {
+				continue
+			}
+		default:
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// releaseText is .goreleaser.yaml with only the text it puts on the
+// release page (its release header and footer) left, line for line; its
+// comments are for whoever works on the release. A line of that text that
+// can't be found as it is in the file (a quoted value, with escapes or on
+// one line) is put on the line of its key, so it is checked all the same.
+func releaseText(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var cfg struct {
+		Release struct {
+			Header string `yaml:"header"`
+			Footer string `yaml:"footer"`
+		} `yaml:"release"`
+	}
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(raw), "\n")
+	keep := make([]bool, len(lines))
+	out := make([]string, len(lines))
+	for _, part := range []struct{ key, text string }{{"header:", cfg.Release.Header}, {"footer:", cfg.Release.Footer}} {
+		var missing []string
+		for _, l := range strings.Split(part.text, "\n") {
+			l = strings.TrimSpace(l)
+			found := false
+			for i, r := range lines {
+				// A shown line can start with "#" (a Markdown heading),
+				// and is kept even where a comment would.
+				if strings.TrimSpace(r) == l {
+					keep[i], found = true, true
+				}
+			}
+			if !found {
+				missing = append(missing, l)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		at := -1
+		for i, r := range lines {
+			if strings.HasPrefix(strings.TrimSpace(r), part.key) {
+				at = i
+			}
+		}
+		if at < 0 {
+			t.Fatalf("release %s has text, but no line has the key", part.key)
+		}
+		out[at] = strings.Join(missing, " ")
+	}
+	for i, r := range lines {
+		if keep[i] {
+			out[i] = strings.TrimSpace(r + " " + out[i])
+		}
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
+func TestPitchFilesAreTheOnesPeopleRead(t *testing.T) {
+	got := pitchFiles([]string{"README.md", "docs/install.md", "docs/img/demo.gif", "examples/demo/fakecam.py",
+		"examples/watchglass.service", "examples/demo/printer.yaml", ".goreleaser.yaml", ".github/ISSUE_TEMPLATE/bug.yml",
+		"internal/web/static/app.js", "go.mod", ".github/workflows/ci.yml"})
+	want := []string{"README.md", "docs/install.md", "examples/demo/fakecam.py", "examples/watchglass.service",
+		"examples/demo/printer.yaml", ".goreleaser.yaml", ".github/ISSUE_TEMPLATE/bug.yml"}
+	if !slices.Equal(got, want) {
+		t.Errorf("pitchFiles = %v\nwant %v", got, want)
 	}
 }
 
