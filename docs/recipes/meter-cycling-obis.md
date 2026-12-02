@@ -22,7 +22,7 @@ watches:
       pattern: '^1\.?8\.?0$'
     unit: kWh
     device_class: energy
-    max_rise: 5
+    max_rise: 1
     trigger:
       type: value
       confirm: 2
@@ -38,7 +38,7 @@ On the 1.8.0 frame, **Test this region** says "Gate open" with the gate box read
 - Draw the gate box with room around the code. A box that clips the last digit can turn `1.8.0` into `1.8.1`, and then the gate never opens.
 - `interval: 2s`: the watch only sees 1.8.0 when a poll lands on it. If your meter shows each register for 5 seconds or more, 2 seconds catches each one at least once a cycle. Leave `max_interval` off: on a meter that keeps cycling, a gated watch polls at `interval` anyway.
 - `confirm: 2`: the value is the middle of the last three totals read while the gate was open. Skipped frames don't count, so the readings in between don't slow it down or reset it.
-- `device_class: energy` makes it a counter for the Energy dashboard, and `max_rise: 5` holds a misread top digit back; see [Electricity or water meter into the Energy dashboard](meter-energy-dashboard.md).
+- `device_class: energy` makes it a counter for the Energy dashboard, and `max_rise: 1` holds a misread top digit back; see [Electricity or water meter into the Energy dashboard](meter-energy-dashboard.md). At 2 s a meter moves far less than 1 kWh between polls: tested with meters at 1, 11 and 22 kW on whole-kWh and 0.1 kWh displays, nothing was held in 12 hours. The limit grows by `max_rise` every 2 seconds. With `max_rise: 1`, after a misread has been held for 10 minutes, a smaller one up to about 100 kWh can still get through ([rise limit](../configuration.md#what-can-still-get-through)); with 5 it would be 500. A meter that climbs more than 100 kWh while the display can't be read (a car charging at 22 kW through 8 dark hours) waits for one **Accept**. Don't go below 1: a whole-kWh display steps by 1, and 0.5 holds each step for a while.
 
 ## On a real meter
 
@@ -56,7 +56,7 @@ watches:
       pattern: '^1\.?8\.?0$'
     unit: kWh
     device_class: energy
-    max_rise: 5
+    max_rise: 1
     trigger:
       type: value
       confirm: 2
