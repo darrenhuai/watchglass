@@ -86,12 +86,20 @@ func TestFreezeCatchUpAfterOneUnreadableIsHeld(t *testing.T) {
 
 // climbsThrough reports whether a meter climbing step a poll was still
 // followed at the end (not held, and the counter within a few readings of
-// the meter, which the median lags by).
+// the meter, which the median lags by). A meter that climbed more than
+// 100 x max_rise since the last value published must have been held as
+// too big first, and is accepted then.
 func climbsThrough(m *meterSim, v, step float64) bool {
+	big := v+3*step-m.last > 100*m.maxRise
 	var h *Hold
 	for i := 0; i < 40; i++ {
 		v += step
 		h = m.read(num0(v)).Held
+		if big && i == 20 {
+			if h == nil || !h.TooBig || h.TooFast || !m.e.AcceptRise(h.Value) {
+				return false
+			}
+		}
 	}
 	return h == nil && m.last >= v-5*step
 }
@@ -101,6 +109,8 @@ func climbsThrough(m *meterSim, v, step float64) bool {
 // doesn't answer, watchglass stopped. configuration.md says such a limit
 // only makes the climb reach Home Assistant late; a fix that added only
 // max_rise per interval of the gap froze these meters until an accept.
+// A climb of more than 100 x max_rise (840 kWh in an hour, here) waits for
+// one accept, and is followed after it (climbsThrough).
 func TestFastClimbAcrossGaps(t *testing.T) {
 	// +7 a poll at max_rise 5, as TestB3FastClimbAcrossRestart.
 	for _, unreadable := range []bool{false, true} {
@@ -294,23 +304,45 @@ func TestHeldRiseCarriesOnAcrossARestart(t *testing.T) {
 	}
 }
 
-// A hold isn't carried on by a reading long after it (heldResume): after
-// a long stop, the meter may well have climbed to about the held value,
-// and a reading is timed from the last value published, as any rise.
-func TestHeldRiseNotCarriedOnAfterALongStop(t *testing.T) {
-	m := newMeterSim(t, 3, 5, 30*time.Second)
-	for i := 0; i < 12; i++ {
-		m.read("004815")
-	}
-	for i := 0; i < 30; i++ {
-		m.read("004845")
-	}
-	m.restartHeld(time.Hour)
-	for i := 0; i < 10; i++ {
-		m.read("004847")
-	}
-	if m.last != 4847 {
-		t.Errorf("an hour after the hold the meter at 4847 isn't followed: counter at %v", m.last)
+// The cost of holding a misread through a stop of any length, as the docs
+// give it: the meter climbed to about the held value while watchglass was
+// stopped, and is held until it is accepted, then followed. Below the
+// held value's band it is followed on its own. (A misread after the same
+// stop is TestHeldRiseCarriesOnAfterALongStop.)
+func TestRealMeterAfterALongStopWaitsForAccept(t *testing.T) {
+	for _, c := range []struct {
+		meter  string
+		follow bool
+	}{{"004847", false}, {"004840", false}, {"004839", true}, {"004825", true}} {
+		m := newMeterSim(t, 3, 5, 30*time.Second)
+		for i := 0; i < 12; i++ {
+			m.read("004815")
+		}
+		for i := 0; i < 30; i++ {
+			m.read("004845")
+		}
+		m.restartHeld(time.Hour)
+		var h *Hold
+		for i := 0; i < 10; i++ {
+			h = m.read(c.meter).Held
+		}
+		want := mustParse(t, c.meter)
+		if c.follow {
+			if m.last != want {
+				t.Errorf("an hour after the hold the meter at %v isn't followed: counter at %v, held %+v", want, m.last, h)
+			}
+			continue
+		}
+		if m.last != 4815 || h == nil || !h.TooFast {
+			t.Errorf("an hour after the hold the meter at %v: counter at %v, held %+v; want it held as too fast", want, m.last, h)
+			continue
+		}
+		if !m.e.AcceptRise(h.Value) {
+			t.Errorf("the meter at %v can't be accepted", want)
+		}
+		if ev := m.read(c.meter); !ev.HasValue || ev.Value != want {
+			t.Errorf("after the accept %v isn't published: %+v", want, ev)
+		}
 	}
 }
 

@@ -358,6 +358,20 @@ func heldReason(h trigger.Hold, w config.Watch) string {
 	switch {
 	case h.Lower:
 		return fmt.Sprintf("held: %s is lower than %s", v(h.Value), v(h.Last))
+	case HeldForSize(h):
+		return fmt.Sprintf("held: %s is %s above %s, and a rise this big always waits for Accept", v(h.Value), v(RiseOf(h)), v(h.Last))
+	case h.Before != 0:
+		return fmt.Sprintf("held: %s is %s above %s, and may be the same misread as before (%s then)", v(h.Value), v(RiseOf(h)), v(h.Last), v(h.Before))
+	case h.Cut:
+		return fmt.Sprintf("held: %s is %s above %s, and another value, too fast for the meter, came before it was confirmed", v(h.Value), v(RiseOf(h)), v(h.Last))
+	case h.Unknown:
+		return fmt.Sprintf("held: %s is %s above %s%s; how fast it rose isn't known", v(h.Value), v(RiseOf(h)), v(h.Last), ReadBefore(h))
+	case RiseMoved(h) && h.From != 0:
+		return fmt.Sprintf("held: %s is %s above %s, after a jump from %s to %s", v(h.Value), v(RiseOf(h)), v(h.Last), v(h.From), v(h.First))
+	case RiseMoved(h):
+		return fmt.Sprintf("held: %s is %s above %s, after a jump to %s, too fast for the meter", v(h.Value), v(RiseOf(h)), v(h.Last), v(h.First))
+	case h.TooFast && h.From != 0:
+		return fmt.Sprintf("held: %s is %s above %s, a jump from %s", v(h.Value), v(RiseOf(h)), v(h.Last), v(h.From))
 	case h.TooFast:
 		return fmt.Sprintf("held: %s is %s above %s, too fast for the meter", v(h.Value), v(RiseOf(h)), v(h.Last))
 	}

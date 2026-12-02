@@ -5,7 +5,6 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -213,7 +212,7 @@ func (c *captureOCR) Recognize(ctx context.Context, img image.Image) (string, er
 
 func TestTickOrdersStoreThenHookThenNotify(t *testing.T) {
 	// Create a real store
-	store, err := history.Open(filepath.Join(t.TempDir(), "t.db"))
+	store, err := history.Open(testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}

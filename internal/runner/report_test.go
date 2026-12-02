@@ -230,6 +230,28 @@ func TestHeldReasons(t *testing.T) {
 		{trigger.Hold{Value: 4790, Last: 4815, Lower: true}, "held: 4790 kWh is lower than 4815 kWh"},
 		{trigger.Hold{Value: 5115, Last: 4815, MaxRise: 20}, "held: 5115 kWh is more than 20 kWh above 4815 kWh"},
 		{trigger.Hold{Value: 5115, Last: 4815, MaxRise: 20, TooFast: true, OneReading: true}, "held: 5115 kWh is 300 kWh above 4815 kWh, too fast for the meter"},
+		{trigger.Hold{Value: 5215, Last: 4815, MaxRise: 5, TooFast: true, From: 5115, Over: 72 * time.Hour}, "held: 5215 kWh is 400 kWh above 4815 kWh, a jump from 5115 kWh"},
+		// A misread that has moved on: what jumped was its first value.
+		{trigger.Hold{Value: 5235, First: 5215, Last: 4815, MaxRise: 5, TooFast: true, From: 5115, Over: 72 * time.Hour}, "held: 5235 kWh is 420 kWh above 4815 kWh, after a jump from 5115 kWh to 5215 kWh"},
+		{trigger.Hold{Value: 4895, First: 4845, Last: 4815, MaxRise: 5, TooFast: true, OneReading: true}, "held: 4895 kWh is 80 kWh above 4815 kWh, after a jump to 4845 kWh, too fast for the meter"},
+		// Carried on after a long gap: the misread or the meter.
+		{trigger.Hold{Value: 4847.1, First: 4845.1, Last: 4815.1, MaxRise: 5, TooFast: true, OneReading: true, Before: 4845.1}, "held: 4847.1 kWh is 32 kWh above 4815.1 kWh, and may be the same misread as before (4845.1 kWh then)"},
+		{trigger.Hold{Value: 5200, First: 5115, Last: 4815, MaxRise: 5, TooFast: true, From: 4875, Before: 5115}, "held: 5200 kWh is 385 kWh above 4815 kWh, and may be the same misread as before (5115 kWh then)"},
+		{trigger.Hold{Value: 4830, First: 4825, Last: 4815, MaxRise: 5, TooFast: true, Cut: true, Before: 4825}, "held: 4830 kWh is 15 kWh above 4815 kWh, and may be the same misread as before (4825 kWh then)"},
+		{trigger.Hold{Value: 5820, First: 5815, Last: 4815, MaxRise: 5, TooFast: true, OneReading: true, TooBig: true, Before: 5815}, "held: 5820 kWh is 1005 kWh above 4815 kWh, and a rise this big always waits for Accept"},
+		{trigger.Hold{Value: 5392.6, First: 5392.6, Last: 4816.5, MaxRise: 5, TooFast: true, Over: 90 * time.Second, TooBig: true}, "held: 5392.6 kWh is 576.1 kWh above 4816.5 kWh, and a rise this big always waits for Accept"},
+		{trigger.Hold{Value: 5815, Last: 4815, MaxRise: 5, TooFast: true, OneReading: true, TooBig: true}, "held: 5815 kWh is 1000 kWh above 4815 kWh, too fast for the meter"},
+		{trigger.Hold{Value: 4875, Last: 4815, MaxRise: 5, TooFast: true, Cut: true}, "held: 4875 kWh is 60 kWh above 4815 kWh, and another value, too fast for the meter, came before it was confirmed"},
+		{trigger.Hold{Value: 5415, Last: 4815, MaxRise: 5, TooBig: true}, "held: 5415 kWh is 600 kWh above 4815 kWh, and a rise this big always waits for Accept"},
+		// Too fast only from when 4815.1 was published again, after a dark
+		// spell: it was read three days before.
+		{trigger.Hold{Value: 4887.1, First: 4887.1, Last: 4815.1, MaxRise: 5, TooFast: true, Over: 90 * time.Second, Unknown: true, LastRead: 72 * time.Hour},
+			"held: 4887.1 kWh is 72 kWh above 4815.1 kWh, which was read 3 days before it was last published; how fast it rose isn't known"},
+		{trigger.Hold{Value: 4887.1, First: 4887.1, Last: 4815.1, MaxRise: 5, TooFast: true, Over: 90 * time.Second, Unknown: true},
+			"held: 4887.1 kWh is 72 kWh above 4815.1 kWh; how fast it rose isn't known"},
+		{trigger.Hold{Value: 5415.1, First: 5415.1, Last: 4815.1, MaxRise: 5, TooFast: true, Over: 90 * time.Second, Unknown: true, LastRead: 72 * time.Hour, TooBig: true},
+			"held: 5415.1 kWh is 600 kWh above 4815.1 kWh, and a rise this big always waits for Accept"},
+		{trigger.Hold{Value: 5815, Last: 4815, MaxRise: 5, TooFast: true, From: 5115, TooBig: true}, "held: 5815 kWh is 1000 kWh above 4815 kWh, and a rise this big always waits for Accept"},
 	} {
 		if got := heldReason(c.h, w); got != c.want {
 			t.Errorf("heldReason(%+v) = %q, want %q", c.h, got, c.want)

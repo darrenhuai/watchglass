@@ -235,7 +235,7 @@ func TestCounterHeldRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	at, since := time.Unix(1700000600, 0), time.Unix(1700000000, 0)
-	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5, Per: 30 * time.Second, Seen: at.Add(5 * time.Minute), First: 4911.1}
+	h := CounterHeld{Value: 4915.1, At: at, Since: since, OneReading: true, Over: 30 * time.Second, Pace: 3.5, Per: 30 * time.Second, Seen: at.Add(5 * time.Minute), First: 4911.1, From: 4851.2, Cut: true, Big: true, Before: 4905.1, Read: at.Add(-time.Hour), Unknown: true}
 	if err := s.SaveCounterHeld("meter", h); err != nil {
 		t.Fatal(err)
 	}
@@ -316,5 +316,77 @@ func TestCounterStateGetsTheHeldColumn(t *testing.T) {
 	}
 	if c, _, _ := s.LoadCounter("meter"); !c.HasHeld || c.Held != h {
 		t.Errorf("the hold on an old table: %+v", c)
+	}
+}
+
+// When the last value was read is kept beside it (last_read), and a value
+// saved without it, or published or accepted since, has none: the median
+// publishes a value read before a dark spell on the first readings after
+// it, and a hold's text says so after a restart. A table made before the
+// column gets it at open and keeps its rows.
+func TestCounterLastRead(t *testing.T) {
+	s, path := openTemp(t)
+	at, read := time.Unix(1700086400, 0), time.Unix(1700000000, 0)
+	if err := s.SaveCounterLastRead("meter", 4815.1, at, read); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok, err := s.LoadCounter("meter"); err != nil || !ok || !c.Read.Equal(read) || !c.Updated.Equal(at) || c.Last != 4815.1 {
+		t.Fatalf("saved with when it was read: %+v ok=%v err=%v", c, ok, err)
+	}
+	if err := s.SaveCounterLastAt("meter", 4815.2, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); !c.Read.IsZero() {
+		t.Errorf("a value saved without it kept the old one's: %v", c.Read)
+	}
+	if err := s.SaveCounterLastRead("meter", 4815.2, at.Add(2*time.Minute), read); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveCounterAccept("meter", 4915.1); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); !c.Read.Equal(read) {
+		t.Errorf("an accept that isn't taken yet changed it: %v", c.Read)
+	}
+	if err := s.TakeCounterAccept("meter", 4915.1, 4915.1); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s.LoadCounter("meter"); !c.Read.IsZero() || c.Last != 4915.1 {
+		t.Errorf("a taken accept kept when the old value was read: %+v", c)
+	}
+	s.Close()
+
+	path = filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE counter_state (
+		watch      TEXT    PRIMARY KEY,
+		last       REAL    NOT NULL,
+		updated    INTEGER NOT NULL,
+		has_accept INTEGER NOT NULL DEFAULT 0,
+		accept     REAL    NOT NULL DEFAULT 0,
+		held       TEXT    NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO counter_state (watch, last, updated) VALUES ('meter', 4815.1, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if c, ok, err := s2.LoadCounter("meter"); err != nil || !ok || c.Last != 4815.1 || !c.Read.IsZero() {
+		t.Fatalf("the old row: %+v ok=%v err=%v", c, ok, err)
+	}
+	if err := s2.SaveCounterLastRead("meter", 4815.1, at, read); err != nil {
+		t.Fatal(err)
+	}
+	if c, _, _ := s2.LoadCounter("meter"); !c.Read.Equal(read) {
+		t.Errorf("on an old table: %+v", c)
 	}
 }
