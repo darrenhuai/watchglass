@@ -52,8 +52,10 @@ func TestFFmpegCameraThatNeverAnswersTimesOut(t *testing.T) {
 	}
 	msg := err.Error()
 	t.Logf("error: %s", msg)
-	if want := "ffmpeg: no frame from rtsp://admin:xxxxx@192.0.2.1:554/stream in 1s: context deadline exceeded ("; !strings.HasPrefix(msg, want) {
-		t.Errorf("error = %q, want it to start %q", msg, want)
+	// ffmpeg printed nothing, so how the killed process ended ("signal:
+	// killed", or "exit status 1" on Windows) isn't in the text.
+	if want := "ffmpeg: no frame from rtsp://admin:xxxxx@192.0.2.1:554/stream in 1s: context deadline exceeded"; msg != want {
+		t.Errorf("error = %q, want %q", msg, want)
 	}
 	if strings.Contains(msg, "pw-k16") {
 		t.Errorf("error shows the password: %q", msg)
@@ -105,11 +107,103 @@ func TestFFmpegDeviceDeadlineSaysTheDevice(t *testing.T) {
 	f.Timeout = 50 * time.Millisecond
 	f.run = hangUntilKilled
 	_, err := f.Grab(context.Background())
-	if err == nil || !strings.HasPrefix(err.Error(), "ffmpeg: no frame from the device in 50ms: context deadline exceeded (signal: killed)") {
+	if err == nil || err.Error() != "ffmpeg: no frame from the device in 50ms: context deadline exceeded" {
 		t.Errorf("error = %v", err)
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("errors.Is(err, DeadlineExceeded) = false for %v", err)
+	}
+}
+
+// The brackets after the deadline are there for what ffmpeg printed, and
+// only for that, however the killed process ended.
+func TestFFmpegDeadlineBracketsAreFFmpegsWords(t *testing.T) {
+	for said, want := range map[string]string{
+		"exit status 1":                                                 "",
+		"exit status 0xc000013a":                                        "",
+		"signal: killed":                                                "",
+		"signal: aborted (core dumped)":                                 "",
+		"signal: user defined signal 1":                                 "",
+		"context deadline exceeded":                                     "",
+		"exec: WaitDelay expired before I/O complete":                   "",
+		"signal: killed: [rtsp @ 0x1] method PLAY failed: 503 Busy":     " (signal: killed: [rtsp @ 0x1] method PLAY failed: 503 Busy)",
+		"exit status 1: [h264 @ 0x1] no frame!\n[h264 @ 0x1] no frame!": " (exit status 1: [h264 @ 0x1] no frame!\n[h264 @ 0x1] no frame!)",
+		"exec: \"ffmpeg\": executable file not found in %PATH%":         " (exec: \"ffmpeg\": executable file not found in %PATH%)",
+	} {
+		f, _ := NewFFmpeg("rtsp://192.0.2.1:554/stream")
+		f.Timeout = 10 * time.Millisecond
+		cause := errors.New(said)
+		f.run = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+			<-ctx.Done()
+			return nil, cause
+		}
+		_, err := f.Grab(context.Background())
+		if want := "ffmpeg: no frame from rtsp://192.0.2.1:554/stream in 10ms: context deadline exceeded" + want; err == nil || err.Error() != want {
+			t.Errorf("%q: error = %v, want %s", said, err, want)
+		}
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, cause) {
+			t.Errorf("%q: the deadline or the process's error is gone from the chain", said)
+		}
+	}
+}
+
+// The camera is the URL after the last -i (cameraURL): a proxy or a
+// referer before it isn't what didn't answer, and isn't whose login was
+// refused. A source without a URL before its -i keeps its camera, and so
+// its login wait key.
+func TestFFmpegCameraIsTheInput(t *testing.T) {
+	for src, want := range map[string]string{
+		"ffmpeg:-http_proxy http://127.0.0.1:3128 -i http://192.0.2.1/video":                      "http://192.0.2.1/video",
+		"ffmpeg:-referer http://192.0.2.9/ -rtsp_transport tcp -i rtsp://a:word@192.0.2.1/s1 -an": "rtsp://a:xxxxx@192.0.2.1/s1",
+		"ffmpeg:-i http://192.0.2.1/mask.png -i rtsp://192.0.2.2/s1":                              "rtsp://192.0.2.2/s1",
+		"ffmpeg:-http_proxy http://127.0.0.1:3128 -f dshow -i video=Cam":                          "the device",
+		// As before.
+		"ffmpeg:-rtsp_transport udp -i rtsp://192.0.2.1/s1":            "rtsp://192.0.2.1/s1",
+		"ffmpeg:-i rtsp://192.0.2.1/s1 -f lavfi -i anullsrc":           "rtsp://192.0.2.1/s1",
+		"ffmpeg:rtsp://192.0.2.1/s1":                                   "rtsp://192.0.2.1/s1",
+		"ffmpeg:-f lavfi -i testsrc -metadata url=x http://192.0.2.1/": "http://192.0.2.1/",
+		"ffmpeg:-f gdigrab -i desktop":                                 "the device",
+		"ffmpeg:-an -i":                                                "the device",
+		"rtsp://192.0.2.1/s1":                                          "rtsp://192.0.2.1/s1",
+	} {
+		f, err := NewFFmpeg(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Timeout = 10 * time.Millisecond
+		f.run = hangUntilKilled
+		_, err = f.Grab(context.Background())
+		if want := "ffmpeg: no frame from " + want + " in 10ms: context deadline exceeded"; err == nil || err.Error() != want {
+			t.Errorf("%s:\n  %v\nwant\n  %s", src, err, want)
+		}
+	}
+
+	// A login the camera refuses through a proxy holds back that camera
+	// only, not every other one behind the same proxy.
+	freshLogins(t)
+	grab := func(camera string, run ffmpegRunFunc) error {
+		f, err := NewFFmpeg("ffmpeg:-http_proxy http://127.0.0.1:3128 -i " + camera)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.run = run
+		_, err = f.Grab(context.Background())
+		return err
+	}
+	err := grab("http://a:word@192.0.2.1/video", func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("exit status 1: Server returned 401 Unauthorized (authorization failed)")
+	})
+	if !errors.Is(err, ErrLoginRefused) {
+		t.Fatalf("refused: %v", err)
+	}
+	asked := false
+	ask := func(context.Context, string, ...string) ([]byte, error) { asked = true; return pngOf(t, 4, 4), nil }
+	if err := grab("http://192.0.2.2/video", ask); err != nil || !asked {
+		t.Errorf("another camera behind the proxy: asked %v, %v", asked, err)
+	}
+	asked = false
+	if err := grab("http://a:word@192.0.2.1/video", ask); asked || !strings.Contains(err.Error(), "http://a:xxxxx@192.0.2.1/video: 401") {
+		t.Errorf("the camera that refused: asked %v, %v", asked, err)
 	}
 }
 
