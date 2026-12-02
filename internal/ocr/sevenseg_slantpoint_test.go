@@ -13,7 +13,7 @@ import (
 // when the first level read showed no lean the others are measured on their
 // own, so the level that saw the point and the reading it goes into can be
 // read at different leans. The gap check must compare them in the same
-// columns: an italic 4.7 whose point touches the 4's foot read a confident
+// columns: a slanted 4.7 whose point touches the 4's foot read a confident
 // 47, its point thrown away as if it stood inside the 4.
 
 // slantedCrop is the render cut to its ink with a margin of f times the
@@ -45,7 +45,8 @@ func slantedCrop(img *image.RGBA, f float64) image.Image {
 	return o
 }
 
-// slanted is an italic LED render with blur, the point placed as given.
+// slanted is a slanted LED render with blur, the point placed as given
+// (renderOpts.Shear: a positive lean leans left).
 func slanted(h, stroke int, lean, noise float64, seed int64) renderOpts {
 	return renderOpts{H: h, Stroke: stroke, Gap: 1, Shear: lean, Blur: 1, Noise: noise, Seed: seed}
 }
@@ -295,8 +296,9 @@ func TestSevenSegMissedPointUprightCells(t *testing.T) {
 	// cur was read upright in a 64-row crop of a display leaning the
 	// other way: its 3's cell, columns 87-116, is as wide as the slant. A
 	// level read at lean 0.17 saw the point at its column 118.5, where the
-	// 3's ink, put in its columns, ends at 117. These are a back-slanted
-	// 123.4's numbers, with a big point run into the 3's foot.
+	// 3's ink, put in its columns, ends at 117. These are the
+	// numbers of a 123.4 leaning right, with a big point run into the 3's
+	// foot.
 	g := func(ch byte, x0, x1 int, ink image.Rectangle) glyph {
 		return glyph{ch: ch, conf: 100, x0: x0, x1: x1, x: float64(x0+x1) / 2, ink: ink}
 	}

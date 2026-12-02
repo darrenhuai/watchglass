@@ -103,7 +103,7 @@ watches:
     trigger:
       type: ocr_match
       # E or F, then digits: the shape of E4, F28 on this kind of display.
-      pattern: "^[EF][0-9]+$"
+      pattern: "^[EF][.]?[0-9]+$"
       confirm: 3
       cooldown: 1h
     notify:
@@ -121,7 +121,9 @@ On the sample frames, `boiler-temp` reads `52`, and on the E4 frame it skips `E4
 
 Why `letters: true` and not a pattern that matches `?`: a `?` also shows up when a digit is caught half-lit, behind a reflection or under a hand, so `^\?[0-9]+$` would take a hand over the display for a fault. With letters on, a glyph that spells a letter reads as that letter and a half-lit digit still reads `?`, which the fault pattern doesn't match. A letter read below 40% confidence reads `?` too, and the watch skips such a reading rather than take it for a code. It is far less often fooled, not never: something that hides just the right-hand bars of an 8, a 6 or a 0 leaves an `E`. So the fault watch still wants three readings in a row, and once the code has shown it takes six temperature readings in a row (twice `confirm`) to clear the watch, so a few half-read frames don't send the same alert again. The alert tells you a code is showing; the photo attached to the ntfy push tells you which. A fault code that shares its digits with the temperature needs this `ocr_match` watch rather than an `ocr_changed` one, which would also fire on every change of temperature. Without `letters`, every letter reads `?` (`E4` as `?4`) and the pattern to use is `^\?[0-9]+$`, with the hand-over-the-display cost above.
 
-The pattern takes codes that start with `E` or `F`, like the sample's. Other boilers use other letters (`H1`, `A1`): add the ones yours shows to the class, as in `^[EFHA][0-9]+$`, or take any capital letter with `^[A-Z][0-9]+$`.
+The pattern takes codes that start with `E` or `F`, like the sample's. Other boilers use other letters (`H1`, `A1`): add the ones yours shows to the class, as in `^[EFHA][.]?[0-9]+$`, or take any capital letter with `^[A-Z][.]?[0-9]+$`.
+
+If the display leans to the left, or the camera is turned a few degrees so that it looks that way, an E or a C can read with a point after it (`E.4`). The `[.]?` in the pattern allows for that. Keep the camera level if you can.
 
 ## Mounting the camera
 

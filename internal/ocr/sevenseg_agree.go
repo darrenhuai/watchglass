@@ -2,6 +2,7 @@ package ocr
 
 import (
 	"image"
+	"math"
 	"slices"
 )
 
@@ -265,4 +266,162 @@ func supersetGhost(loose, tight reading) bool {
 		}
 	}
 	return false
+}
+
+// allProbes: a glyph read at this confidence or more had every probe of
+// its least certain bar agree. Confidences come in ninths of the probes
+// (100, 89, 78 ...), so this is 100.
+const allProbes = 90
+
+// colonAsOne reports whether r reads a "1" where o, the same crop at
+// another threshold, reads a colon, the 1's ink is two marks one above the
+// other (glyph.twoDots), and the two levels read the same but for that 1
+// and that colon (sameBut): the 1 is the colon's dots. A colon scores
+// nothing and a 1 in its place adds its confidence, so at one level a
+// clock's dots taken together for a 1 outscored the reading of the clock:
+// 4:41 read 4141 at 24 to 45 px, the dots too big at that level to pass
+// for a colon's. Only when o is a clean reading (readClean) whose colon was
+// read with every probe agreeing (allProbes) and every colon stands
+// between two digits: a level that read a 24 px 10.0 as 1::0 has no say. A
+// 1 drawn as two short bars reads as a colon at a loose level too, but
+// that level loses the point the other one reads (21.4 read 2:4), so they
+// don't read the same. And no clock shows a decimal point: two small 1s
+// after one, each of two short bars, read as a 1 and a colon (0.711 read
+// 0.7:1).
+func colonAsOne(r, o reading) bool {
+	if !readClean(o) || slices.ContainsFunc(o.glyphs, func(g glyph) bool { return g.ch == '.' }) {
+		return false
+	}
+	for i, g := range o.glyphs {
+		if g.ch == ':' && (i == 0 || i == len(o.glyphs)-1 || !o.glyphs[i-1].numeral() || !o.glyphs[i+1].numeral()) {
+			return false
+		}
+	}
+	for _, g := range o.glyphs {
+		if g.ch != ':' || g.conf < allProbes {
+			continue
+		}
+		for _, p := range r.glyphs {
+			if p.ch == '1' && p.twoDots && p.ink.Min.X < g.ink.Max.X && g.ink.Min.X < p.ink.Max.X && sameBut(r, o, p, g) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sameBut reports whether readings r and o read the same glyphs in the same
+// places (their ink overlapping across), but for r's glyph a and o's
+// glyph b.
+func sameBut(r, o reading, a, b glyph) bool {
+	matched := func(g glyph, in reading, skip glyph) bool {
+		for _, h := range in.glyphs {
+			if h.ink != skip.ink && h.ch == g.ch && h.ink.Min.X < g.ink.Max.X && g.ink.Min.X < h.ink.Max.X {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range r.glyphs {
+		if g.ink != a.ink && !matched(g, o, b) {
+			return false
+		}
+	}
+	for _, g := range o.glyphs {
+		if g.ink != b.ink && !matched(g, r, a) {
+			return false
+		}
+	}
+	return true
+}
+
+// twoDots reports whether cluster c is two marks one above the other with
+// a blank gap between them at least as tall as either, as a colon's dots
+// are. A "1"'s two bars may stand a gap apart too, but each is far taller
+// than the gap.
+func twoDots(m bitmap, c blob) bool {
+	lit := func(y int) bool {
+		for x := c.x0; x <= c.x1; x++ {
+			if m.at(x, y) {
+				return true
+			}
+		}
+		return false
+	}
+	var runs []int // heights of the runs of lit and blank rows, in turn
+	for y, prev := c.y0, false; y <= c.y1; y++ {
+		if l := lit(y); len(runs) == 0 || l != prev {
+			runs, prev = append(runs, 1), l
+		} else {
+			runs[len(runs)-1]++
+		}
+	}
+	return len(runs) == 3 && runs[1] >= max(runs[0], runs[2])
+}
+
+// breaksDigit reports whether r broke to pieces a digit that o, the same
+// crop at a looser threshold, read whole and surely. At the tight level a
+// digit's side bars, its other bars gone or left in specks, each read as a
+// "1", and the scores add up, so a digit in pieces outscored it whole: the
+// two 8s of an 88 fell apart into 1 3 1 3 (244) and beat the 88 (200), an
+// 857 read 1111, and a multimeter's 002.4 at 24 px read 71.12.4. Two of
+// r's numerals or more stand within the ink of one of o's digits (not a 1,
+// which is one bar; read with every probe agreeing), and
+//
+//   - none of them is a digit of its own: each is a "1", or a digit r read
+//     below UnsureDigit. At a loose threshold a 1 runs into a digit close
+//     after it, and the two read as one sure digit (a 57 px 18.5 whose
+//     digits stand a fifth of a digit apart read 8.5); there the tight
+//     level reads the second digit whole;
+//   - o's digit is no wider than another of its sure digits (not a 1),
+//     give or take half a stroke (a stroke being a seventh of the digit's
+//     height, as in edgeOne): a 1 run into a digit adds a stroke and a gap
+//     to it. With no such digit to measure it by, the scores decide.
+//
+// Only when o is itself a clean reading.
+func breaksDigit(r, o reading) bool {
+	if !readClean(o) {
+		return false
+	}
+	whole := func(g glyph) bool { return g.numeral() && g.ch != '1' && g.conf >= allProbes }
+	width := func(g glyph) float64 {
+		x0, x1 := inkColumns(g.ink, o.lean, o.cropH)
+		return x1 - x0 + 1
+	}
+	for i, d := range o.glyphs {
+		if !whole(d) {
+			continue
+		}
+		widest := 0.0
+		for j, g := range o.glyphs {
+			if j != i && whole(g) {
+				widest = math.Max(widest, width(g))
+			}
+		}
+		if width(d) > widest+math.Max(1, float64(d.ink.Dy())/14) {
+			continue
+		}
+		pieces, ownDigit := 0, false
+		for _, p := range r.glyphs {
+			if p.numeral() && p.ink.Min.X >= d.ink.Min.X-1 && p.ink.Max.X <= d.ink.Max.X+1 {
+				pieces++
+				ownDigit = ownDigit || p.ch != '1' && p.conf >= UnsureDigit
+			}
+		}
+		if pieces >= 2 && !ownDigit {
+			return true
+		}
+	}
+	return false
+}
+
+// unlitDark reports whether reading r holds a digit read with every probe
+// agreeing that is not an 8 or a 1. An LCD's unlit segments, where they
+// show at a loose threshold, make every digit an 8, so they don't show in
+// r, and an 8 in it is no sign of them (ghostEvidence): a digit broken to
+// pieces under a sure 8 of such a reading is taken whole.
+func unlitDark(r reading) bool {
+	return slices.ContainsFunc(r.glyphs, func(g glyph) bool {
+		return g.numeral() && g.ch != '8' && g.ch != '1' && g.conf >= allProbes
+	})
 }

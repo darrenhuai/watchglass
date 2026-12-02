@@ -134,17 +134,21 @@ dark (or light) empty face, nothing in between.
 
 - **Slant.** Many seven-segment fonts are italic, and a camera off to the
   side skews the digits further. The decoder expects upright bars; a mild
-  slant usually reads, but it can now and then read a wrong digit where
-  upright digits would read `?`, so check the reading against the display
-  with Test this region. A strong slant starts losing the side segments. Mount
-  the camera as close to head-on as you can: for these displays a bar
-  can go fully invisible off-axis, not just blurry.
+  slant usually reads, but it can now and then read a wrong digit, or lose
+  the decimal point, where upright digits read right, so check the reading
+  against the display with Test this region while it shows a 7. A strong
+  slant starts losing the side segments. Mount the camera as close to
+  head-on as you can: for these displays a bar can go fully invisible
+  off-axis, not just blurry.
 - **Neighbouring marks.** A colon between two digit groups is read and
   kept in the reading (a clock reads `12:34`, so a `numeric` watch needs a
   capture group such as `"([0-9]+):"` for the hours, or use `ocr_changed`),
   but degree signs, unit annunciators (`kg`, `°C`, `HOLD`) and the small
   "battery" glyphs many meters show inside the digit row are not: the
-  decoder returns `?` for some and ignores others. Crop what you can.
+  decoder returns `?` for some and ignores others. Crop what you can. A
+  `°C` straight over smaller tenths, which no box can leave out, can be
+  read as part of the digit (`25.7` as `25.1`;
+  [more](../configuration.md#what-can-still-be-read-wrong)).
 - **Blank leading digits** are simply absent: a four-position display
   showing ` 23.5` reads `23.5`, and the unlit ghost segments in the empty
   position are ignored. A display that shows leading zeros reads them

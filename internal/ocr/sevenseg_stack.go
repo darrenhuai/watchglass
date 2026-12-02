@@ -32,7 +32,16 @@ import (
 //
 // The sign goes into the reading's marks (left out, as a degree sign is)
 // and the digit is read in a cell of its own height.
-func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units []blob) {
+//
+// A 1 under the sign is too narrow for that test, and a slanted digit under
+// it may not read alone, so a cluster right after a decimal point is also
+// split where a degree sign plainly stands over a digit (signOver): over a
+// 1 the sign is cut off as above (a thermometer's 21.1 read 21.7, the °C
+// lighting the 7's top bars). Over anything else that doesn't read whole
+// as a sure digit, the sign stays, and where the two are laid out as one
+// narrow cell, the cell reads '?' (unread): it reads as a 1 otherwise, and
+// 25.7 read 25.1.
+func splitStacked(m bitmap, clusters, bars, points []blob, inkH int, wk *work) (_, units, unread []blob) {
 	fInk := float64(inkH)
 	members := func(c blob) []blob {
 		var mem []blob
@@ -64,7 +73,7 @@ func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units
 		aspects = stacked
 	}
 	if len(aspects) == 0 {
-		return clusters, nil // nothing to tell a smaller digit by
+		return clusters, nil, nil // nothing to tell a smaller digit by
 	}
 	// Digits run together (a pair the glow joined) are no measure: the
 	// median is taken over those no wider than runTogetherFrac times the
@@ -94,6 +103,18 @@ func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units
 				ok = false // nor a digit cut
 			}
 		}
+		if !ok && afterPoint(c, clusters, points, fInk) {
+			var one bool
+			if up, down, one, ok = signOver(m, members(c), fInk, wk); ok && !one {
+				ok = false
+				if stroke < 0 {
+					stroke = strokeEstimate(m, clusters, inkH, wk)
+				}
+				if ch, conf := trialRead(m, c, stroke); ch < '0' || ch > '9' || conf < confOK {
+					unread = append(unread, up)
+				}
+			}
+		}
 		if !ok {
 			out = append(out, c)
 			continue
@@ -101,7 +122,7 @@ func splitStacked(m bitmap, clusters, bars []blob, inkH int, wk *work) (_, units
 		out = append(out, down)
 		units = append(units, up)
 	}
-	return out, units
+	return out, units, unread
 }
 
 // trialRead classifies cluster c in a cell of its own, laid out as
@@ -485,4 +506,144 @@ func inkIn(m bitmap, c blob, x0, x1 int) blob {
 		}
 	}
 	return b
+}
+
+// signMinFrac, signGapFrac: the degree sign signOver takes off a digit is
+// at least signMinFrac of the row tall, and a band of empty rows at least
+// signGapFrac of the row (2 px at least) lies between it and the digit.
+// A °C on the thermometers this was measured on (the Seiko, TFA and Hama
+// photos) stands 25 to 40% of the row tall (aboveMarkFrac, 40%, is the
+// most). Without the two limits the pieces of a small, broken digit stood
+// over the rest of it like a sign: at 28 px 1:05 read 1:07 and 88.8 read
+// 138.8.
+const (
+	signMinFrac = 0.25
+	signGapFrac = 0.04
+)
+
+// signOver finds a degree sign over a smaller digit: a band of empty rows
+// across the cluster's bars (mem) with, above it, a sign of two pieces side
+// by side or more (a ring and a C), between signMinFrac and aboveMarkFrac of
+// the row tall and two of the digit's strokes or more, and below it a
+// digit's height of ink. A piece of the sign must enclose blank pixels, as
+// the ring of a ° does (ringIn): cut off at its gap, the top half of an 8 or
+// a 6 stood over the rest like a sign, two pieces side by side, and 386 read
+// 311. one reports whether the ink below is a lone bar: a 1.
+func signOver(m bitmap, mem []blob, fInk float64, wk *work) (up, down blob, one, ok bool) {
+	if len(mem) < 3 {
+		return blob{}, blob{}, false, false
+	}
+	sort.Slice(mem, func(i, j int) bool { return mem[i].y0 < mem[j].y0 })
+	reach := mem[0].y1
+	for i := 1; i < len(mem); i++ {
+		if mem[i].y0 <= reach {
+			reach = max(reach, mem[i].y1)
+			continue
+		}
+		reach = max(reach, mem[i].y1)
+		u, d := mem[0], mem[i]
+		for _, b := range mem[1:i] {
+			u = u.merge(b)
+		}
+		for _, b := range mem[i+1:] {
+			d = d.merge(b)
+		}
+		if i < 2 || float64(u.h()) > aboveMarkFrac*fInk || float64(d.h()) < tallCellFrac*fInk {
+			continue
+		}
+		if float64(u.h()) < signMinFrac*fInk || float64(d.y0-u.y1-1) < math.Max(2, signGapFrac*fInk) || !twoPieces(mem[:i]) {
+			continue
+		}
+		own := strokeEstimate(m, []blob{d}, d.h(), wk)
+		if u.h() < 2*own || !ringIn(m, mem[:i]) {
+			continue
+		}
+		up, down, one, ok = u, d, loneBar(m, d, own), true
+	}
+	return up, down, one, ok
+}
+
+// afterPoint reports whether a lone point stands between cluster c and a
+// full-size digit before it, at most pointGapFrac of the row from either:
+// c is the digit after a decimal point. Only there is a sign taken off a
+// digit by its shape alone; elsewhere the pieces of a slanted digit can
+// look like one.
+func afterPoint(c blob, clusters, points []blob, fInk float64) bool {
+	for _, p := range points {
+		if p.x1 >= c.x0 || float64(c.x0-p.x1) > pointGapFrac*fInk {
+			continue
+		}
+		for _, o := range clusters {
+			if o.x0 < p.x0 && float64(o.h()) >= smallDigitFrac*fInk && float64(p.x0-o.x1) <= pointGapFrac*fInk {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// twoPieces reports whether the bars come apart side by side into two or
+// more pieces, as the ring and the letter of a degree sign do: one piece
+// with every other piece either right of it or no further right.
+func twoPieces(mem []blob) bool {
+	for _, a := range mem {
+		left, right := true, false
+		for _, b := range mem {
+			if b.x0 > a.x1+1 {
+				right = true
+			} else if b.x1 > a.x1 {
+				left = false
+			}
+		}
+		if left && right {
+			return true
+		}
+	}
+	return false
+}
+
+// ringIn reports whether one of the pieces (blobs of m) encloses unlit
+// pixels, as the ring of a degree sign does: blank pixels in its box that
+// no path of blank pixels joins to the box's edge.
+func ringIn(m bitmap, pieces []blob) bool {
+	for _, b := range pieces {
+		w, h := b.w(), b.h()
+		if w < 3 || h < 3 {
+			continue
+		}
+		seen := make([]bool, w*h)
+		var stack []int
+		push := func(x, y int) {
+			if x < 0 || y < 0 || x >= w || y >= h || seen[y*w+x] || m.at(b.x0+x, b.y0+y) {
+				return
+			}
+			seen[y*w+x] = true
+			stack = append(stack, y*w+x)
+		}
+		for x := range w {
+			push(x, 0)
+			push(x, h-1)
+		}
+		for y := range h {
+			push(0, y)
+			push(w-1, y)
+		}
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			x, y := p%w, p/w
+			push(x+1, y)
+			push(x-1, y)
+			push(x, y+1)
+			push(x, y-1)
+		}
+		for y := 1; y < h-1; y++ {
+			for x := 1; x < w-1; x++ {
+				if !seen[y*w+x] && !m.at(b.x0+x, b.y0+y) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

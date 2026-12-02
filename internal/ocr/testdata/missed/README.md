@@ -2,8 +2,10 @@
 
 Each file is the box a watch read, cut from a frame exactly as a watch cuts
 it and saved as PNG so it reads the same. `sevenseg_missed_test.go` reads
-each one whole. They are frames where the decoder used to give a shortened
-number, or one without its point.
+each one whole, except the seiko-*-t1 and seiko-21.1-dash files, which
+`sevenseg_levels_test.go` reads. They are frames where the decoder used to
+give a shortened number, one without its point, or a degree sign read as
+part of the digit under it.
 
 | Files | What they show | Made from |
 |---|---|---|
@@ -20,6 +22,8 @@ number, or one without its point.
 | odo-32-f041.png, odo-28-f103.png, odo-28-f110.png | The odometer's 105616 as above: on the first the 16 is paler than the rest by 35 grey levels; on the others the last 6 runs into the window's rim at the box's edge. They read 1056, 105618 and 105618. | As odo-28-f005.png. |
 | tfa-28-f062.png, tfa-32-f085.png | The alarm clock's 22.0 as above, its small 0 blurred into the °C over it. They read 22.6 and 22.7. | As tfa-28-f014.png. |
 | drawn-9.99-s36.png, drawn-0.5-s36.png, drawn-neg0.5-s36.png, drawn-neg9.9-s28.png | Drawn red LED displays showing 9.99 (upright, digits all one size), 0.5 (its first cell dark), -0.5 and -9.9 (slanted, smaller tenths; the 0.5s blurred a little), shrunk to 36%, or 28% for -9.9 (digits 17-22 px tall), with bilinear resampling and saved as JPEG quality 45. The point runs into the foot of the digit before it. They read 999, 05, -05 and -99. | Drawn for these tests (Pillow); no photo. |
+| seiko-20.1-t1.png, seiko-21.1-t1.png, seiko-26.1-t1.png, seiko-25.7-t1.png | The Seiko thermometer painted to 20.1, 21.1, 26.1 and 25.7 at full size (only lit segments painted out), cut with the recipe's box. The °C stands straight over the smaller tenths. They read 20.7, 21.7, 26.7 and 25.1. | As seiko-21.0-s33.png. |
+| seiko-21.1-dash-t1.png, seiko-21.1-dash-tight.png, seiko-21.1-dash-pad.png | The thermometer painted to 21.1 as above, with dark dashes left where segments were painted out, cut with three boxes. They read 21.7. | As seiko-21.0-s33.png. |
 | obis-004521.8.png, temp-11.0.png | Drawn meter and thermometer displays (Pillow renders with camera noise and JPEG), a point drawn 0.15 of a stroke from the 1 before it. They read 00452? and 1?. | Drawn for these tests; no photo. |
 
 The crops are changes to the originals, and the CC BY-SA ones are shared
