@@ -201,7 +201,7 @@ watches:
       pattern: '^1\.?8\.?0$'
     unit: kWh
     device_class: energy
-    max_rise: 5
+    max_rise: 1
     trigger:
       type: value
       confirm: 2
