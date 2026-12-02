@@ -318,7 +318,10 @@ func TestSevenSegSmallDigitsInABigBox(t *testing.T) {
 		}
 		mb = min(mb, (after.TotalAlloc-before.TotalAlloc)>>20)
 	}
-	if mb > 120 {
+	// Under the race detector sync.Pool drops buffers at random on purpose,
+	// so the memory check fails about half the time there. The reading is
+	// still checked.
+	if !raceEnabled && mb > 120 {
 		t.Errorf("one reading allocated %d MB, want 120 or less", mb)
 	}
 }

@@ -753,6 +753,10 @@ type glyph struct {
 	// another digit (a "1" or a 7, see readCells). Its bars are all there,
 	// so it is no evidence of ghosts (ghostEvidence).
 	oneBar bool
+	// twoDots: a "1" whose ink is two marks one above the other, a gap at
+	// least as tall as either between them, as a colon's dots are (see
+	// colonAsOne).
+	twoDots bool
 }
 
 // digit reports whether the glyph is a cell (a digit, '-' or '?') rather
@@ -920,7 +924,7 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		// The point's centre in cur's columns. The level that saw it may
 		// have been read at another lean (readAt measures each level on
 		// its own when the first showed none), and at a digit's foot that
-		// moves it by several pixels: an italic 4.7's point, touching the
+		// moves it by several pixels: a slanted 4.7's point, touching the
 		// 4, landed inside the 4's cell and 4.7 read 47.
 		px := p.x
 		if r.lean != cur.lean {
@@ -952,11 +956,11 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		if cur.lean == 0 && r.lean != 0 {
 			// cur was read upright and the level measured a slant. cur's
 			// cells are then as wide as the slant, and a point run into
-			// its digit's foot stands inside the cell: a back-slanted
-			// 123.4's big point read 1234. So the point is judged in the
-			// level's own columns, against the two numerals' ink put in
-			// them. (The other way round, cur's cells are already in the
-			// columns of a lean: cur's.)
+			// its digit's foot stands inside the cell: the big point of a
+			// 123.4 leaning right went missing (1234). So the point is
+			// judged in the level's own columns, against the two
+			// numerals' ink put in them. (The other way round, cur's
+			// cells are already in the columns of a lean: cur's.)
 			at = p.x
 			b0, b1 = inkColumns(b.ink, r.lean, cur.cropH)
 			a0, a1 = inkColumns(a.ink, r.lean, cur.cropH)
@@ -1026,15 +1030,26 @@ func inkColumns(b image.Rectangle, s float64, h int) (x0, x1 float64) {
 // otherwise whichever scores better: a dim digit shows only at the loose
 // threshold and adds to its score, a bar eroded by the tight threshold
 // costs confidence there. Ties go to the tight reading, which keeps ghost
-// decimal points out.
+// decimal points out. Scores add up glyph by glyph, so a reading that found
+// more glyphs than there are can outscore the right one: a colon read as a
+// 1 (colonAsOne) or a digit broken into pieces (breaksDigit) loses whatever
+// it scores.
 func pick(loose, tight reading) reading {
 	switch {
 	case dashesLose(tight, loose):
 		return loose
 	case dashesLose(loose, tight):
 		return tight
+	case colonAsOne(tight, loose):
+		return lettersAgree(loose, tight)
+	case colonAsOne(loose, tight):
+		return lettersAgree(tight, loose)
 	}
-	if ghostEvidence(loose, tight) || tight.score >= loose.score {
+	broken := breaksDigit(tight, loose)
+	if broken && unlitDark(loose) {
+		return lettersAgree(loose, tight)
+	}
+	if ghostEvidence(loose, tight) || !broken && tight.score >= loose.score {
 		return lettersAgree(tight, loose)
 	}
 	return lettersAgree(loose, tight)
@@ -1830,7 +1845,7 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	}
 	clustered, apart, joined := clusterBars(m, bars, points, inkTop, inkH)
 	clusters := splitPairs(m, clustered)
-	clusters, units := splitStacked(m, clusters, bars, inkH, wk)
+	clusters, units, unread := splitStacked(m, clusters, bars, points, inkH, wk)
 	clusters, points = attachDots(m, clusters, points, apart, leaning)
 	stroke := strokeEstimate(m, clusters, inkH, wk)
 	clusters = dropSpecks(m, clusters, bars, stroke, wk)
@@ -1840,6 +1855,15 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	cells, rowH := layoutCells(m, clusters, points, colons, promoted, stroke, inkTop, inkH)
 	if cells == nil {
 		return reading{}
+	}
+	for i := range cells {
+		for _, u := range unread {
+			// The cell laid out as a 1 that holds a sign splitStacked
+			// couldn't take off.
+			if c := cells[i].c; !cells[i].wide && c.x0 <= u.x0 && u.x1 <= c.x1 && c.y0 <= u.y0 && u.y1 <= c.y1 {
+				cells[i].unread = true
+			}
+		}
 	}
 	points = append(points, blurredPoints(cells, inkH)...)
 	marks := slices.Clone(points) // every mark, before pointsOnRow keeps the row's
@@ -2696,7 +2720,7 @@ type cell struct {
 	sizeRef    float64 // the height its width is judged against (see sizeRef)
 	small      bool    // a small digit after the point or a clock's minutes (see smallAfterPoint)
 	absorbed   bool    // a piece of such a small digit, merged into its cell
-	unread     bool    // a small digit with another one in pieces merged in: read as '?'
+	unread     bool    // a small digit with another one in pieces merged in, or a sign over a digit after the point (splitStacked): read as '?'
 	lower      bool    // a lower-case letter, probed over the row's height (see lowerCase)
 }
 
@@ -3197,7 +3221,8 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 		if blank {
 			continue
 		}
-		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars, oneBar: oneBar})
+		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars, oneBar: oneBar,
+			twoDots: ch == '1' && k.tall && !k.wide && !k.small && twoDots(m, k.c)})
 		if ch == '?' && !oneBar {
 			r.score -= 100
 		} else {

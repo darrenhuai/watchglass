@@ -51,7 +51,7 @@ type renderOpts struct {
 	DotGap    int        // gap before a decimal point; -1 = the normal spacing, 0 = touching
 	Bezel     int        // bright line this many px tall along the crop's top edge
 	EdgeLine  int        // bright line this many px wide down the crop's left edge
-	Shear     float64    // italic lean, x per row (positive: top leans right)
+	Shear     float64    // slant, x per row (negative: the tops lean right, the usual italic; positive: left). The decoder measures its lean with the opposite sign (shearEstimate)
 	Spacing   int        // px between glyphs; 0 keeps the usual 0.4 of a cell
 	Dot       int        // side of a point or colon dot, px; 0 keeps the usual 0.12 of the height
 	ColonAt   [2]float64 // centres of a colon's dots as shares of the height; zero keeps 0.3 and 0.7
