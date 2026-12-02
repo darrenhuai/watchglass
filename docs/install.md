@@ -26,7 +26,7 @@ Open http://127.0.0.1:8080 and add a watch.
 
 This needs Docker's Compose plugin. If `docker compose version` says `unknown command` (and `docker compose up -d` complains about an unknown flag `-d`), install it: Ubuntu's own `docker.io` package leaves it out, so `sudo apt install docker-compose-v2`; Docker's own packages call it `docker-compose-plugin`.
 
-- **The image** is `ghcr.io/darrenhuai/watchglass`, built for linux/amd64, linux/arm64 and linux/arm/v7 (a 236 MB download on amd64, 230 MB on arm64 and 207 MB on arm/v7; about 610 MB of files once unpacked; `docker images` can report more, because Docker's image store keeps the download as well). It includes ffmpeg and tesseract. It doesn't include Python, so `engine: rapidocr` isn't available in it. `:latest` is the newest release, and every release also has its own tag: the version number from the [releases page](https://github.com/darrenhuai/watchglass/releases) without the `v`. Pin one of those if you'd rather update on purpose.
+- **The image** is `ghcr.io/darrenhuai/watchglass`, built for linux/amd64, linux/arm64 and linux/arm/v7 (about a 238 MB download on amd64; about 610 MB of files once unpacked; `docker images` can report more, because Docker's image store keeps the download as well). It includes ffmpeg and tesseract. It doesn't include Python, so `engine: rapidocr` isn't available in it. `:latest` is the newest release, and every release also has its own tag: the version number from the [releases page](https://github.com/darrenhuai/watchglass/releases) without the `v`. Pin one of those if you'd rather update on purpose.
 - **Your files** live in `./config`: `config.yaml` and the history database `watchglass.db`. A missing `config.yaml` is created on first start, with no watches.
 - **PUID and PGID** make the container run as you, so it can write to `./config`. Without them it runs as uid 1000, which is fine if that's you. On a NAS (Synology, Unraid, TrueNAS) your uid is often something else, and you'd get a "permission denied" naming the uid it runs as. `docker compose up -d` still says Started when that happens, so if the page doesn't open, run `docker compose logs`.
 - **The port** is bound to `127.0.0.1` only. Before you change the `ports:` line to reach it from other machines, add an [`auth:` block](security.md).
@@ -152,7 +152,11 @@ The config is created at `/var/lib/watchglass/config.yaml`. Follow the log with 
 
 ## On a Raspberry Pi
 
-watchglass reads every snapshot itself, so the CPU sets how often a watch can poll. On a desktop PC, a seven-segment watch on a 1280x720 snapshot takes about 25 to 35 ms of CPU per poll, and a box that only reads `?` takes up to about 200 ms. A Pi 4 is roughly 10 times slower, and a Pi 3 or Zero 2 W 20 to 50 times. So on a Pi 4, keep intervals at 2 s or more and the watches to a handful; on a Pi 3 or Zero 2 W, use 5 s or more. If the camera has a smaller snapshot, use it: the cost grows with the size of the picture. The Pi figures are estimates scaled from benchmarks, because watchglass hasn't been measured on a Pi yet. When five polls in a row take longer than the interval, the log and the watch's page say so.
+watchglass reads every snapshot itself, so the CPU sets how often a watch can poll. On a desktop PC, a seven-segment watch on a 1280x720 snapshot took about 45 to 85 ms of CPU per poll, and a big box that only reads `?` about 200 ms. The figures were the same with the PC busy or quiet. On a quiet PC with a 640x240 snapshot it took about 30 ms.
+
+A Pi 4 is roughly 10 times slower, and a Pi 3 or Zero 2 W 20 to 50 times. So on a Pi 4, keep intervals at 2 s or more and the watches to a handful; on a Pi 3 or Zero 2 W, use 5 s or more.
+
+If the camera has a smaller snapshot, use it: the cost grows with the size of the picture. The Pi figures are estimates scaled from benchmarks, because watchglass hasn't been measured on a Pi yet. When five polls in a row take longer than the interval, the log and the watch's page say so.
 
 ## go install and building from source
 
@@ -203,7 +207,16 @@ systemctl start watchglass
 
 With `go install`, run the same `go install` line again.
 
-**Going back to an older version.** Put back the `config.yaml` you had before you updated (keep a copy of it when you update). An older version doesn't know the newer settings: it won't start with some of them and ignores the rest without a word. The versions before the `value` watch won't start with that watch type, or with the newer device classes and units, in `config.yaml`, and ignore `gate`, `letters`, `counter`, `max_rise`, `stale_after` and the other newer settings, so a gated meter reads every register, a counter becomes a plain measurement in Home Assistant, and a letters watch reads `?` again and stops matching. A watch starts fresh, so an alert whose condition still holds goes out once more, if you gave it a `gate` or `letters` after updating, or changed its camera, box, engine, pattern or another of the settings that [start a watch fresh](configuration.md#triggers). The history database works with both versions. A version from before the Problem sensor neither updates nor removes it, so Home Assistant keeps each watch's Problem sensor at its last state, even after you delete the watch. To remove one, publish an empty retained message to `homeassistant/binary_sensor/watchglass-<watch>/problem/config` (with your `discovery_prefix` in place of `homeassistant` if you changed it), for example with `mosquitto_pub -r -n -t <topic>`. `<watch>` is the watch's name in lower case, with each run of characters other than a to z, 0 to 9, `_` and `-` written as one `-`, and no `-` at either end: `Boiler (main)` is `boiler-main`. For a name with none of those characters, such as 电表, `<watch>` is `watch-` and eight letters and digits; the Problem sensor's MQTT info in Home Assistant shows its topic.
+**Going back to an older version.** Put back the `config.yaml` you had before you updated (keep a copy of it when you update). The history database works with both versions. What changes:
+
+- An older version doesn't know the newer settings: it won't start with some of them and ignores the rest without a word. The versions before the `value` watch won't start with that watch type, or with the newer device classes and units, in `config.yaml`.
+- Those versions ignore `gate`, `letters`, `counter`, `max_rise`, `stale_after` and the other newer settings. So a gated meter reads every register, a counter becomes a plain measurement in Home Assistant, and a letters watch reads `?` again and stops matching.
+- A watch starts fresh, so an alert whose condition still holds goes out once more, if you gave it a `gate` or `letters` after updating, or changed its camera, box, engine, pattern or another of the settings that [start a watch fresh](configuration.md#triggers).
+- A version from before the Problem sensor neither updates nor removes it, so Home Assistant keeps each watch's Problem sensor at its last state, even after you delete the watch.
+
+To remove a leftover Problem sensor, publish an empty retained message to `homeassistant/binary_sensor/watchglass-<watch>/problem/config` (with your `discovery_prefix` in place of `homeassistant` if you changed it), for example with `mosquitto_pub -r -n -t <topic>`.
+
+`<watch>` is the watch's name in lower case, with each run of characters other than a to z, 0 to 9, `_` and `-` written as one `-`, and no `-` at either end: `Boiler (main)` is `boiler-main`. For a name with none of those characters, such as 电表, `<watch>` is `watch-` and eight letters and digits; the Problem sensor's MQTT info in Home Assistant shows its topic.
 
 ## Command-line flags
 

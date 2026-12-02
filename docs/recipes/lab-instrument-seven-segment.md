@@ -111,12 +111,14 @@ misread frames doesn't send the same alert twice.
 `confirm: 2` is a reasonable default here where the printed-text recipes
 go higher: the decoder is deterministic, so a display that isn't changing
 produces the same reading poll after poll, and two readings in a row above
-the threshold are enough to rule out a frame caught mid-refresh. For a
-`numeric` watch `confirm` counts readings that meet the condition, not
-identical ones, so a scale that wobbles between 512.3 and 512.4 still
+the threshold are enough to rule out a frame caught mid-refresh.
+
+For a `numeric` watch `confirm` counts readings that meet the condition,
+not identical ones, so a scale that wobbles between 512.3 and 512.4 still
 fires. With an `mqtt:` block, the watch's Value sensor in Home Assistant is
-the median of the last 2 × `confirm` − 1 readings, so a misread digit never
-reaches the graph.
+the median of the last 2 × `confirm` − 1 readings, so a digit misread on one
+frame never reaches the graph. A digit the decoder misreads the same way on
+most frames does, so check the reading with Test this region.
 
 Leave `preprocess` alone to start. The decoder binarizes the crop itself
 and picks the polarity, so `invert` and `threshold` add nothing on a clean
@@ -124,11 +126,13 @@ display. One slider can still help: `threshold`, when the display is so
 washed out (direct sunlight, an overexposed camera) that the automatic
 split lands in the wrong place. Not on a reflective LCD in uneven light,
 though: one threshold for the whole box loses the dim end, and the decoder
-evens out the light itself. Leave `upscale` off too: the decoder enlarges
-small digits itself, more smoothly, and at `upscale: 2` some displays read
-worse. Digits under about 30 px tall still read less often, so move the
-camera closer instead. Watch the crop preview: you want crisp bars and a
-dark (or light) empty face, nothing in between.
+evens out the light itself.
+
+Leave `upscale` off too: the decoder enlarges small digits itself, more
+smoothly, and at `upscale: 2` some displays read worse. Digits under about
+30 px tall still read less often, so move the camera closer instead. Watch
+the crop preview: you want crisp bars and a dark (or light) empty face,
+nothing in between.
 
 ## Caveats
 

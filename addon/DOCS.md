@@ -46,7 +46,9 @@ Add a watch with your camera's snapshot or RTSP URL (the [camera URL cookbook](h
 
 No camera yet? The empty watch list has an **Add a demo watch** button that creates a watch on a built-in fake electricity meter. On its page, pick **Meter or logger**, drag a box over the digits and press **Test this region**.
 
-With one seven-segment watch the add-on used about 17 MB of memory. With a tesseract text watch added it used about 30 MB, briefly up to 50 MB while tesseract reads. On a desktop PC the seven-segment watch used about 1% of one CPU core, and a tesseract watch reading every 2 seconds about 5%; a Raspberry Pi needs several times that ([install.md](https://github.com/darrenhuai/watchglass/blob/master/docs/install.md#on-a-raspberry-pi)). The Info tab shows the live figures, with the CPU as a share of the whole machine rather than of one core.
+These figures are from `docker stats` on the image the add-on is built from, on a desktop PC. With one seven-segment watch it used about 17 to 20 MB of memory. With a tesseract text watch added it used about 30 MB, briefly up to 50 MB while tesseract reads. The first start after a reboot or an update shows more, about 30 to 34 MB and 50 to 80 MB, because the program files it reads for the first time are counted too.
+
+The seven-segment watch used about 1 to 1.5% of one CPU core, and a tesseract watch reading every 2 seconds about 4 to 8%. A Raspberry Pi needs several times that ([install.md](https://github.com/darrenhuai/watchglass/blob/master/docs/install.md#on-a-raspberry-pi)). The Info tab shows the live figures, with the CPU as a share of the whole machine rather than of one core.
 
 ## Updating
 
@@ -65,4 +67,12 @@ mqtt:
 
 Restart the add-on after changing the block. The top of the dashboard then says **Home Assistant: connected**, or why it isn't.
 
-Each watch becomes a device named `watchglass <watch name>` with a **Reading** sensor (the text read, once it has held for a few polls), **Health** (online or offline) and **Problem** (on while the value can't be trusted: a counter holding a value back, the gate closed for 5 minutes or more, the camera moved, or no clean reading for `stale_after`; its `reason` attribute says why). A `numeric` or `value` watch also gets a **Value** sensor that HA graphs and keeps long-term statistics for. Give the watch a unit and device class under **Home Assistant** on its page so HA shows the unit, and the energy, water or gas class to put it on the Energy dashboard. Every watch but a `value` watch, which never fires, also gets **Motion** (on for 30 seconds when the trigger fires) and **Snapshot** (the crop from the last fire). The details are in [docs/home-assistant.md](https://github.com/darrenhuai/watchglass/blob/master/docs/home-assistant.md).
+Each watch becomes a device named `watchglass <watch name>` with these entities:
+
+- **Reading**: the text read, once it has held for a few polls.
+- **Health**: online or offline.
+- **Problem**: on while the value can't be trusted, and its `reason` attribute says why. It turns on for a counter holding a value back, the gate closed for 5 minutes or more, the camera moved or the box out of view, no clean reading for `stale_after`, or a watch that couldn't start.
+- **Value**, on a `numeric` or `value` watch: the number, which HA graphs and keeps long-term statistics for. Give the watch a unit and device class under **Home Assistant** on its page so HA shows the unit, and the energy, water or gas class to put it on the Energy dashboard.
+- **Motion** (on for 30 seconds when the trigger fires) and **Snapshot** (the crop from the last fire), on every watch but a `value` watch, which never fires.
+
+The details are in [docs/home-assistant.md](https://github.com/darrenhuai/watchglass/blob/master/docs/home-assistant.md).
