@@ -326,6 +326,9 @@ func (r *Runner) restoreHealth() {
 	if !ok || !h.Down {
 		return
 	}
+	// An older build saved the message without masking every form of
+	// password (one in the URL's path, loginpas=...), so mask it again.
+	h.Message = source.RedactText(h.Message)
 	r.restoredDown = &h
 }
 
