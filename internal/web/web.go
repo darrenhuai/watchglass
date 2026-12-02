@@ -424,7 +424,19 @@ func agoText(d time.Duration) string {
 type watchStatus struct {
 	State   string // "running" | "stopped" | "error"
 	Message string // set only for "error": health.Event.Message, or a crash's (state.Crash)
-	Since   time.Time
+	// Reason is set only for "stopped", when the watch's last start
+	// failed: why, as a sentence (friendlyStartError).
+	Reason string
+	Since  time.Time
+}
+
+// Summary is the sentence the page shows for the state: what failed, for
+// "error", or why a "stopped" watch didn't start; "" otherwise.
+func (st watchStatus) Summary() string {
+	if st.State == "stopped" {
+		return st.Reason
+	}
+	return summarizeErr(st.Message)
 }
 
 // isRunning reports whether name is currently running in the supervisor.
@@ -440,13 +452,18 @@ func (s *Server) isRunning(name string) bool {
 // statusFor derives a watch's display status. A watch that isn't running at
 // all (e.g. config.yaml still lists it, but a "Save & restart" failed to
 // actually restart it — must_fix 1 case 1) always reads as "stopped",
-// regardless of any stale health verdict left over from before. A running
+// regardless of any stale health verdict left over from before, with the
+// reason when its last start failed (at boot too). A running
 // watch whose source has been failing reads as "error" (must_fix 1 case 2),
 // and so does one whose last frame crashed the reader (a contained panic,
 // state.Crash) until a poll finishes clean; everything else reads as "running".
 func (s *Server) statusFor(name string, running bool) watchStatus {
 	if !running {
-		return watchStatus{State: "stopped"}
+		st := watchStatus{State: "stopped"}
+		if f, ok := s.sup.StartFailure(name); ok {
+			st.Reason, st.Since = friendlyStartError(f.Err), f.Since
+		}
+		return st
 	}
 	c, crashed := s.reg.GetCrash(name)
 	if h, ok := s.reg.GetHealth(name); ok && h.Down {

@@ -281,7 +281,7 @@ func TestStrayDeviceFromEarlierRunIsCleared(t *testing.T) {
 	// The next connect sees nothing stray and clears nothing.
 	fc.reset()
 	p.Reconnected()
-	pollFor(t, 2*time.Second, func() bool { return len(fc.subscribes()) >= 6 })
+	pollFor(t, 2*time.Second, func() bool { return len(fc.subscribes()) >= 8 })
 	time.Sleep(100 * time.Millisecond)
 	if c := clearedTopics(fc.snapshot()); len(c) != 0 {
 		t.Errorf("second connect cleared %v", c)
@@ -300,7 +300,7 @@ func TestStraySweepWaitsForTheWatchList(t *testing.T) {
 	p := sweeper(fc, cfg, nil, 30*time.Millisecond)
 	defer p.Close()
 	p.Reconnected()
-	pollFor(t, 2*time.Second, func() bool { return len(fc.subscribes()) == 3 })
+	pollFor(t, 2*time.Second, func() bool { return len(fc.subscribes()) == 4 })
 	time.Sleep(100 * time.Millisecond) // past the wait for owner records
 	if c := clearedTopics(fc.snapshot()); len(c) != 0 {
 		t.Fatalf("cleared %v before there was a watch list", c)

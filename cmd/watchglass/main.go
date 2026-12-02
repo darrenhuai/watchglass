@@ -22,6 +22,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
 	"github.com/darrenhuai/watchglass/internal/runner"
+	"github.com/darrenhuai/watchglass/internal/source"
 	"github.com/darrenhuai/watchglass/internal/state"
 	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
@@ -94,6 +95,32 @@ func main() {
 	}
 }
 
+// redactBootErr masks any URL password in an error that stops watchglass
+// at boot, the way the web UI and the logs show a source. config.Load's
+// refusals quote a source they can't use ("unsupported source
+// \"ftp://user:pass@cam/...\""), and that text goes to the console, a
+// container's log and the add-on's log page. sources are the URLs the
+// error may quote, when the caller knows them. The result still unwraps to
+// err, so errors.Is keeps working (permissionHint relies on it).
+func redactBootErr(err error, sources ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := source.RedactText(err.Error(), sources...)
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedErr{msg: msg, err: err}
+}
+
+type redactedErr struct {
+	msg string
+	err error
+}
+
+func (e *redactedErr) Error() string { return e.msg }
+func (e *redactedErr) Unwrap() error { return e.err }
+
 // normalizeBasePath validates and trims -base-path. Empty stays empty — the
 // default, byte-identical to pre-BasePath behavior. A non-empty value must
 // start with "/" (the actual mistake this guards against: a bare
@@ -161,7 +188,7 @@ func run(o options) error {
 
 	cfg, err := config.Load(o.configPath)
 	if err != nil {
-		return permissionHint(err)
+		return permissionHint(redactBootErr(err))
 	}
 
 	store, err := history.Open(o.dbPath)
@@ -192,7 +219,7 @@ func run(o options) error {
 	for _, w := range cfg.Watches {
 		kind, err := config.SourceKind(w.Source)
 		if err != nil {
-			return err
+			return redactBootErr(err, w.Source)
 		}
 		if kind == "ffmpeg" && needsFFmpegWatch == "" {
 			needsFFmpegWatch = w.Name
@@ -238,6 +265,7 @@ func run(o options) error {
 		sup.OnEvent = pub.OnEvent
 		sup.OnHealth = pub.OnHealth
 		sup.OnReport = func(name string, rp runner.Report) { pub.OnReport(name, hass.Report(rp)) }
+		sup.OnStart = tellStart(pub)
 		log.Printf("mqtt: publishing to %s (discovery prefix %s); changes to the mqtt: block need a restart", hass.RedactBroker(cfg.MQTT.Broker), cfg.MQTT.DiscoveryPrefix)
 	}
 
@@ -358,6 +386,19 @@ func configChanged(sup *supervisor.Supervisor, publish func([]config.Watch)) fun
 		if publish != nil {
 			publish(watches)
 		}
+	}
+}
+
+// tellStart passes how each start of a watch went to Home Assistant, so a
+// watch that isn't running doesn't look healthy there: with the reason the
+// web UI gives when it failed.
+func tellStart(pub *hass.Publisher) func(string, *supervisor.StartFailure) {
+	return func(name string, failed *supervisor.StartFailure) {
+		if failed == nil {
+			pub.OnStarted(name)
+			return
+		}
+		pub.OnStartFailed(name, web.StartReason(failed.Err), failed.Since)
 	}
 }
 

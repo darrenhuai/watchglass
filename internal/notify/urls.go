@@ -202,7 +202,8 @@ type Problem struct {
 // Check says what is wrong with one notify URL, or nil when watchglass can
 // send to it. It is the same test the watch's start runs (NewShoutrrr), plus
 // the rewrites Suggest knows, so a URL the form accepts is one the watch
-// will start with.
+// will start with. It tests the URL's form only and contacts no server
+// (checkURL).
 func Check(raw string) *Problem {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -241,7 +242,7 @@ func Check(raw string) *Problem {
 	if strings.HasPrefix(strings.ToLower(u.Scheme), "generic") && u.Host == "" {
 		return &Problem{Reason: "Put the server's address after " + u.Scheme + "://, for example " + u.Scheme + "://192.168.1.10:9000/hook."}
 	}
-	if _, err := shoutrrr.CreateSender(raw); err != nil {
+	if _, err := shoutrrr.CreateSender(checkURL(raw)); err != nil {
 		msg := initProblem(err, raw)
 		if strings.HasPrefix(msg, `unknown service: `) {
 			return &Problem{Reason: strings.TrimPrefix(msg, "unknown service: ") + " isn't a notification service watchglass knows. Check the spelling, or see the list of services."}
@@ -250,11 +251,16 @@ func Check(raw string) *Problem {
 			return &Problem{Reason: "The Telegram bot token isn't in the right form. Use the token @BotFather gave you, which looks like " +
 				"123456789:AAE…, as in telegram://123456789:AAE…@telegram?chats=@your_channel."}
 		}
+		service, _, _ := strings.Cut(msg, ": ")
+		if m := unknownKeyRe.FindStringSubmatch(msg); m != nil {
+			return &Problem{Reason: "The " + service + " URL has an option it doesn't take: " + m[1] + ". Its options are " +
+				strings.Join(strings.Fields(m[2]), ", ") + "."}
+		}
 		// "discord: setting config URL: token missing from config URL": the
 		// last part that is a phrase. A part without a space is usually the
 		// value being complained about ("invalid telegram token: •••:"),
 		// which says nothing once it's masked.
-		service, rest, _ := strings.Cut(msg, ": ")
+		_, rest, _ := strings.Cut(msg, ": ")
 		parts := strings.Split(rest, ": ")
 		reason := ""
 		for i := len(parts) - 1; i >= 0; i-- {
@@ -270,6 +276,11 @@ func Check(raw string) *Problem {
 	}
 	return nil
 }
+
+// unknownKeyRe is shoutrrr's refusal of an option it doesn't know, with
+// the ones it takes: `not a valid config key: bogus (valid keys: [rooms
+// title])`. Cut at its last ": ", it would read "[rooms title])".
+var unknownKeyRe = regexp.MustCompile(`not a valid config key: (\S+) \(valid keys: \[([^\]]*)\]\)`)
 
 // emailAddress is true for "me@example.com" or "mailto:me@example.com":
 // someone who wants alerts by email typed their address.

@@ -48,8 +48,9 @@ func (p *Publisher) OnEvent(watch string, ev trigger.Event, png []byte) {
 		if p.slugs[watch] != slug {
 			return
 		}
-		if _, ok := p.want[slug]["health"]; !ok {
-			p.setState(slug, "health", []byte("online"))
+		stopped := p.isNotRunning(watch) // since this event (notrunning.go)
+		if _, ok := p.want[slug]["health"]; !stopped && (!ok || p.healthOff[slug]) {
+			p.setHealth(slug, "online")
 		}
 		if ev.HasSettled {
 			p.setState(slug, "reading", []byte(clipState(ev.Settled)))
@@ -58,7 +59,7 @@ func (p *Publisher) OnEvent(watch string, ev trigger.Event, png []byte) {
 			p.setState(slug, "value", []byte(strconv.FormatFloat(ev.Value, 'f', -1, 64)))
 		}
 		// Heals a Report whose own job a full queue dropped (report.go).
-		if hasReport {
+		if hasReport && !stopped {
 			p.applyReport(slug, rp)
 		}
 		if !ev.Fired {
@@ -86,10 +87,10 @@ func (p *Publisher) OnHealth(watch string, hev health.Event) {
 		payload = "offline"
 	}
 	p.enqueue(watch, func() {
-		if p.slugs[watch] != slug {
+		if p.slugs[watch] != slug || p.isNotRunning(watch) {
 			return
 		}
-		p.setState(slug, "health", []byte(payload))
+		p.setHealth(slug, payload)
 	})
 }
 

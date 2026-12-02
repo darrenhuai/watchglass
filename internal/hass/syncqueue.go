@@ -24,6 +24,8 @@ func (p *Publisher) syncWorker() {
 			p.sweepStrays()
 		case <-p.haCh:
 			p.haChanged()
+		case <-p.startCh:
+			p.applyStarts()
 		case job := <-p.jobs:
 			job()
 		case <-p.quit:
@@ -63,6 +65,7 @@ func (p *Publisher) drainRemaining() {
 		default:
 		}
 		if !drainedSync && !drainedJob {
+			p.applyStarts()
 			return
 		}
 	}
