@@ -57,12 +57,14 @@ func (m *meterSim) read(s string) Event {
 }
 
 // restart is what the runner does on boot: a new evaluator with the saved
-// last value and the time it was saved.
+// last value, the time it was saved and when it was read.
 func (m *meterSim) restart(after time.Duration) {
 	m.now = m.now.Add(after)
 	l, _ := m.e.CounterLast()
+	read := m.e.CounterLastRead()
 	m.e = m.fresh()
 	m.e.RestoreCounterAt(l, m.lastAt)
+	m.e.RestoreCounterRead(read)
 }
 
 func num0(v float64) string { return fmt.Sprintf("%06.0f", v) }

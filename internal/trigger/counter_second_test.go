@@ -218,8 +218,9 @@ func TestSecondMisreadAboveAHeldOne(t *testing.T) {
 // The real meter after a misread that stayed put while it climbed: at a
 // house's pace it is followed whatever came between, and where it isn't
 // (a meter climbing a good part of max_rise every poll, which the held
-// value can't be told from), it is held as too fast, so the watch page
-// offers Accept.
+// value can't be told from, or one that climbed more than 100 x max_rise
+// under it), it is held for an accept, as too fast or as too big, so the
+// watch page offers Accept.
 func TestRealMeterAfterAStaticMisread(t *testing.T) {
 	for _, pace := range []float64{0.025, 0.5, 1.25, 2.5, 4, 6} {
 		for _, hold := range []int{20, 60, 240} {
@@ -258,7 +259,7 @@ func TestRealMeterAfterAStaticMisread(t *testing.T) {
 					if pace < 0.5 {
 						t.Errorf("%s: a house meter isn't followed (counter %v, meter %v)", name, l, v)
 					}
-					if held == nil || !held.TooFast {
+					if held == nil || !held.Waits() {
 						t.Errorf("%s: stuck with no accept (counter %v, meter %v, held %+v)", name, l, v, held)
 					}
 				}

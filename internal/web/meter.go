@@ -54,8 +54,8 @@ type heldView struct {
 	ValueText string
 	Text      string // the sentence
 	// Tag is the watch list's short label: "held back", or "held: big
-	// jump" for a rise too fast to come from the meter, which waits for
-	// an accept rather than for more readings.
+	// jump" for a rise that waits for an accept rather than for more
+	// readings (too fast to come from the meter, or too big).
 	Tag   string
 	Since time.Time
 }
@@ -102,7 +102,7 @@ func newValueView(st runner.ValueStatus, unit string) *valueView {
 	}
 	if h := st.Held; h != nil {
 		v.Held = &heldView{Lower: h.Lower, Value: numText(h.Value), ValueText: withUnit(h.Value, unit), Since: st.HeldSince, Text: holdText(*h, unit), Tag: "held back"}
-		if !h.Lower && h.TooFast {
+		if h.Waits() {
 			v.Held.Tag = "held: big jump"
 		}
 	}
@@ -115,11 +115,35 @@ func holdText(h trigger.Hold, unit string) string {
 		return fmt.Sprintf("Held back: %s is lower than the last value %s. A counter never goes down, so it isn't published.",
 			withUnit(h.Value, unit), withUnit(h.Last, unit))
 	}
+	if runner.HeldForSize(h) {
+		return fmt.Sprintf("Held back: %s is %s above the last value %s. A rise of more than %s (100 times Max rise) always waits for Accept; accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(trigger.MaxUnaccepted(h.MaxRise), unit))
+	}
+	if h.Before != 0 {
+		return fmt.Sprintf("Held back: %s is %s above the last value %s. It may be the same misread as before (%s then); accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(h.Before, unit))
+	}
+	if h.Cut {
+		return fmt.Sprintf("Held back: %s is %s above the last value %s. Another value, too fast to be the meter, showed before %d readings in a row agreed on it; accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), h.Need)
+	}
+	if h.Unknown {
+		return fmt.Sprintf("Held back: %s is %s above the last value %s%s. How fast it rose isn't known, so it may be a misread; accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), runner.ReadBefore(h))
+	}
 	if runner.RiseMoved(h) {
 		// A misread that followed the meter up: the rise is no longer the
 		// jump that was timed, so say what jumped.
+		how := runner.RiseOver(h)
+		if h.From != 0 {
+			how = "from " + withUnit(h.From, unit)
+		}
 		return fmt.Sprintf("Held back: %s is %s above the last value %s. It jumped to %s %s, faster than a meter climbs; accept it if the meter really shows it.",
-			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(h.First, unit), runner.RiseOver(h))
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(h.First, unit), how)
+	}
+	if h.TooFast && h.From != 0 {
+		return fmt.Sprintf("Held back: %s is %s above the last value %s. It jumped from %s, faster than a meter climbs; accept it if the meter really shows it.",
+			withUnit(h.Value, unit), numText(runner.RiseOf(h)), withUnit(h.Last, unit), withUnit(h.From, unit))
 	}
 	if h.TooFast {
 		return fmt.Sprintf("Held back: %s is %s above the last value %s %s; accept it if the meter really shows it.",

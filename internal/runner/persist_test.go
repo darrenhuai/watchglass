@@ -52,9 +52,19 @@ func (l *logs) has(sub string) bool {
 	return false
 }
 
+// testDSN is a new database for a test, without a journal file and
+// without waiting for the disk after each write. No test in this package
+// checks what a crash leaves behind, and on Windows opening the journal
+// and flushing it took nine tenths of the package's time.
+func testDSN(t *testing.T) string {
+	t.Helper()
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "t.db"))
+	return "file:" + path + "?_pragma=journal_mode(memory)&_pragma=synchronous(off)"
+}
+
 func openStore(t *testing.T) *history.Store {
 	t.Helper()
-	store, err := history.Open(filepath.Join(t.TempDir(), "t.db"))
+	store, err := history.Open(testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}

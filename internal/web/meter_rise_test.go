@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/darrenhuai/watchglass/internal/config"
 	"github.com/darrenhuai/watchglass/internal/runner"
 	"github.com/darrenhuai/watchglass/internal/state"
 	"github.com/darrenhuai/watchglass/internal/trigger"
@@ -160,9 +161,157 @@ func TestHoldTextNamesTheFirstJump(t *testing.T) {
 			"Held back: 4374 kWh is 552 above the last value 3822 kWh. It jumped to 3926 kWh in one reading, faster than a meter climbs; accept it if the meter really shows it."},
 		{trigger.Hold{Value: 4374, First: 3926, Last: 3822, MaxRise: 5, TooFast: true, Over: 12 * time.Minute},
 			"Held back: 4374 kWh is 552 above the last value 3822 kWh. It jumped to 3926 kWh in 12 min, faster than a meter climbs; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 3960, First: 3950, Last: 3822, MaxRise: 5, TooFast: true, From: 3926, Over: 72 * time.Hour},
+			"Held back: 3960 kWh is 138 above the last value 3822 kWh. It jumped to 3950 kWh from 3926 kWh, faster than a meter climbs; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 3950, First: 3950, Last: 3822, MaxRise: 5, TooFast: true, From: 3926, Over: 72 * time.Hour},
+			"Held back: 3950 kWh is 128 above the last value 3822 kWh. It jumped from 3926 kWh, faster than a meter climbs; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 3895, First: 3882, Last: 3822, MaxRise: 5, Need: 5, TooFast: true, Cut: true, Over: time.Hour},
+			"Held back: 3895 kWh is 73 above the last value 3822 kWh. Another value, too fast to be the meter, showed before 5 readings in a row agreed on it; accept it if the meter really shows it."},
 	} {
 		if got := holdText(c.h, "kWh"); got != c.want {
 			t.Errorf("holdText(%+v)\n got %q\nwant %q", c.h, got, c.want)
+		}
+	}
+}
+
+// A hold carried on after a long gap says which misread it may be, not how
+// that one rose: not when it was cut off, jumped from another value or has
+// moved on either. Over the limit its size says it all.
+func TestHoldTextAfterALongGap(t *testing.T) {
+	for _, c := range []struct {
+		h    trigger.Hold
+		want string
+	}{
+		{trigger.Hold{Value: 4847.1, First: 4845.1, Last: 4815.1, MaxRise: 5, TooFast: true, OneReading: true, Before: 4845.1},
+			"Held back: 4847.1 kWh is 32 above the last value 4815.1 kWh. It may be the same misread as before (4845.1 kWh then); accept it if the meter really shows it."},
+		{trigger.Hold{Value: 5200.1, First: 5115.1, Last: 4815.1, MaxRise: 5, TooFast: true, OneReading: true, Before: 5115.1},
+			"Held back: 5200.1 kWh is 385 above the last value 4815.1 kWh. It may be the same misread as before (5115.1 kWh then); accept it if the meter really shows it."},
+		{trigger.Hold{Value: 4905, First: 4905, Last: 4815, MaxRise: 5, TooFast: true, From: 4875, Over: 48 * time.Hour, Before: 4900},
+			"Held back: 4905 kWh is 90 above the last value 4815 kWh. It may be the same misread as before (4900 kWh then); accept it if the meter really shows it."},
+		{trigger.Hold{Value: 4830, First: 4825, Last: 4815, MaxRise: 5, Need: 5, TooFast: true, Cut: true, Over: time.Minute, Before: 4825},
+			"Held back: 4830 kWh is 15 above the last value 4815 kWh. It may be the same misread as before (4825 kWh then); accept it if the meter really shows it."},
+		{trigger.Hold{Value: 5820, First: 5815, Last: 4815, MaxRise: 5, TooFast: true, OneReading: true, TooBig: true, Before: 5815},
+			"Held back: 5820 kWh is 1005 above the last value 4815 kWh. A rise of more than 500 kWh (100 times Max rise) always waits for Accept; accept it if the meter really shows it."},
+	} {
+		if got := holdText(c.h, "kWh"); got != c.want {
+			t.Errorf("holdText(%+v)\n got %q\nwant %q", c.h, got, c.want)
+		}
+	}
+}
+
+// The page's sentence for real sequences of readings: a misread 30 above
+// 4815.1 (or 300), a stop or a dark spell, and then the meter. The real
+// meter's climb was called an impossible jump: "32 above the last value in
+// one reading" for 1.3 kW. The log and the Problem for the same sequences
+// are in internal/runner's TestTextsAfterALongGap.
+func TestHoldTextOfReadingsAfterALongGap(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		mis, rise string
+		stop      time.Duration
+		dark      time.Duration
+		again     bool // a 20 s restart after the meter has been read
+		meter     string
+		want      string
+	}{
+		{"stopped 24 h", "4845.1", "30", 24 * time.Hour, 0, false, "4847.1",
+			"Held back: 4847.1 kWh is 32 above the last value 4815.1 kWh. It may be the same misread as before (4845.1 kWh then); accept it if the meter really shows it."},
+		{"dark 24 h", "4845.1", "30", 0, 24 * time.Hour, false, "4847.1",
+			"Held back: 4847.1 kWh is 32 above the last value 4815.1 kWh. It may be the same misread as before (4845.1 kWh then); accept it if the meter really shows it."},
+		{"stopped 24 h, then a restart", "4845.1", "30", 24 * time.Hour, 0, true, "4847.1",
+			"Held back: 4847.1 kWh is 32 above the last value 4815.1 kWh. It may be the same misread as before (4845.1 kWh then); accept it if the meter really shows it."},
+		{"dark 48 h", "4845.1", "30", 0, 48 * time.Hour, false, "4875.1",
+			"Held back: 4875.1 kWh is 60 above the last value 4815.1 kWh. It may be the same misread as before (4845.1 kWh then); accept it if the meter really shows it."},
+		{"stopped 20 days", "5115.1", "300", 20 * 24 * time.Hour, 0, false, "5200.1",
+			"Held back: 5200.1 kWh is 385 above the last value 4815.1 kWh. It may be the same misread as before (5115.1 kWh then); accept it if the meter really shows it."},
+		{"stopped 9 min, the misread again", "4845.1", "30", 9 * time.Minute, 0, false, "4845.1",
+			"Held back: 4845.1 kWh is 30 above the last value 4815.1 kWh in one reading; accept it if the meter really shows it."},
+	} {
+		now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+		var e *trigger.Evaluator
+		start := func() {
+			var err error
+			if e, err = trigger.New(config.Trigger{Type: "value", Confirm: 3}); err != nil {
+				t.Fatal(err)
+			}
+			e.Now = func() time.Time { return now }
+			e.SetCounter(5, 5)
+			e.SetCounterBase(30 * time.Second)
+		}
+		var lastAt time.Time
+		held := ""
+		poll := func(s string, n int) {
+			for i := 0; i < n; i++ {
+				now = now.Add(30 * time.Second)
+				e.CounterPolled()
+				if s == "" {
+					continue
+				}
+				ev := e.ObserveText(s)
+				if ev.HasValue {
+					lastAt, held = now, ""
+				} else if ev.Held != nil {
+					held = holdText(*ev.Held, "kWh")
+				}
+			}
+		}
+		restart := func(d time.Duration) {
+			last, _ := e.CounterLast()
+			h, _ := e.CounterHeld()
+			now = now.Add(d)
+			start()
+			e.RestoreCounterAt(last, lastAt)
+			e.RestoreCounterHeld(h)
+		}
+		start()
+		poll("4815.1", 12)
+		poll(c.mis, 10)
+		if jump := "Held back: " + c.mis + " kWh is " + c.rise + " above the last value 4815.1 kWh in one reading; accept it if the meter really shows it."; held != jump {
+			t.Errorf("%s: the misread\n says %q\n want %q", c.name, held, jump)
+		}
+		if c.stop > 0 {
+			restart(c.stop)
+		}
+		poll("", int(c.dark/(30*time.Second)))
+		poll(c.meter, 10)
+		if c.again {
+			restart(20 * time.Second)
+			poll(c.meter, 10)
+		}
+		if held != c.want {
+			t.Errorf("%s: the meter at %s\n says %q\n want %q", c.name, c.meter, held, c.want)
+		}
+	}
+}
+
+// A rise held for its size says so on the page, with the limit in the
+// watch's unit, not that it was too fast; a jump from the last value in
+// one reading says that. Both wait for Accept, as the watch list's label says.
+func TestHoldTextForABigRise(t *testing.T) {
+	for _, c := range []struct {
+		h    trigger.Hold
+		unit string
+		want string
+	}{
+		{trigger.Hold{Value: 5415.1, Last: 4815.1, MaxRise: 5, TooBig: true}, "kWh",
+			"Held back: 5415.1 kWh is 600 above the last value 4815.1 kWh. A rise of more than 500 kWh (100 times Max rise) always waits for Accept; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 5815, First: 5815, Last: 4815, MaxRise: 5, TooFast: true, From: 5115, Over: 72 * time.Hour, TooBig: true}, "kWh",
+			"Held back: 5815 kWh is 1000 above the last value 4815 kWh. A rise of more than 500 kWh (100 times Max rise) always waits for Accept; accept it if the meter really shows it."},
+		// Timed from a last value the median published again after two
+		// days in the dark: it had the time.
+		{trigger.Hold{Value: 5392.6, First: 5392.6, Last: 4816.5, MaxRise: 5, TooFast: true, Over: 90 * time.Second, TooBig: true}, "kWh",
+			"Held back: 5392.6 kWh is 576.1 above the last value 4816.5 kWh. A rise of more than 500 kWh (100 times Max rise) always waits for Accept; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 130.5, Last: 123.456, MaxRise: 0.07, TooBig: true}, "",
+			"Held back: 130.5 is 7.044 above the last value 123.456. A rise of more than 7 (100 times Max rise) always waits for Accept; accept it if the meter really shows it."},
+		{trigger.Hold{Value: 5815, First: 5815, Last: 4815, MaxRise: 5, TooFast: true, OneReading: true, TooBig: true}, "kWh",
+			"Held back: 5815 kWh is 1000 above the last value 4815 kWh in one reading; accept it if the meter really shows it."},
+	} {
+		if got := holdText(c.h, c.unit); got != c.want {
+			t.Errorf("holdText(%+v)\n got %q\nwant %q", c.h, got, c.want)
+		}
+		v := newValueView(runner.ValueStatus{Counter: true, Last: c.h.Last, HasLast: true, Held: &c.h}, c.unit)
+		if v.Held == nil || v.Held.Lower || v.Held.Tag != "held: big jump" {
+			t.Errorf("%+v on the page: %+v", c.h, v.Held)
 		}
 	}
 }

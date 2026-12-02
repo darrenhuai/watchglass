@@ -302,9 +302,8 @@ func TestSaveShorteningTheIntervalKeepsTheHold(t *testing.T) {
 }
 
 // What the Save fix must not change (V0's rows): the real meter after a
-// shortening Save is followed; after a real stop of 2 hours the time off
-// counts, and the misread is published, as documented; a 30 minute stop
-// holds it whether or not the Save changed the interval.
+// shortening Save is followed, and the misread is held after a stop of 30
+// minutes or 2 hours, whether or not the Save changed the interval.
 func TestAfterAShorteningSave(t *testing.T) {
 	for _, c := range []struct {
 		old, after, nw time.Duration
@@ -315,7 +314,7 @@ func TestAfterAShorteningSave(t *testing.T) {
 		{15 * time.Minute, 12 * time.Minute, time.Minute, false, 2, "follows"},
 		{15 * time.Minute, 40 * time.Minute, time.Minute, false, 2, "follows"},
 		{time.Hour, 50 * time.Minute, 5 * time.Minute, false, 11, "follows"},
-		{15 * time.Minute, 2 * time.Hour, time.Minute, true, 2, "published"},
+		{15 * time.Minute, 2 * time.Hour, time.Minute, true, 2, "held"},
 		{15 * time.Minute, 30 * time.Minute, time.Minute, true, 2, "held"},
 		{15 * time.Minute, 30 * time.Minute, 15 * time.Minute, true, 2, "held"},
 	} {

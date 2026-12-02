@@ -3,8 +3,8 @@ package runner
 import (
 	"fmt"
 	"math"
-	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,20 +13,9 @@ import (
 	"github.com/darrenhuai/watchglass/internal/trigger"
 )
 
-// openQuickStore is openStore without a flush to disk after each write.
-// These tests poll a watch hundreds of times and restart it on the same
-// store in the same process, so nothing they check needs the flush, and
-// on Windows the flushes took most of the runner package's test time.
-func openQuickStore(t *testing.T) *history.Store {
-	t.Helper()
-	path := filepath.ToSlash(filepath.Join(t.TempDir(), "t.db"))
-	store, err := history.Open("file:" + path + "?_pragma=synchronous(off)")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	return store
-}
+// openQuickStore is openStore: no runner test's database waits for the
+// disk (testDSN).
+func openQuickStore(t *testing.T) *history.Store { return openStore(t) }
 
 // A rise held as too fast to be the meter stays held however it is
 // interrupted. House meter at 4815.1 kWh, polled every 30 s, confirm 3;
@@ -343,31 +332,22 @@ func TestClimbingGhostHeldThroughADarkSpell(t *testing.T) {
 	}
 }
 
-// A stop itself longer than 10 min still counts as time the meter could
-// have climbed in: after watchglass was off for an hour, the meter read at
-// about the held value is followed, as the docs say.
-func TestTooFastHoldEndsAfterALongStop(t *testing.T) {
-	g, w, r := holdRigAt(t, 5, "4845.1", 5*time.Minute)
-	g.now = g.now.Add(time.Hour)
-	r = g.start(w)
-	for i := 0; i < 10; i++ {
-		g.now = g.now.Add(30 * time.Second)
-		g.show(r, "4847.1", 1)
-	}
-	if st := r.Value(); st.Last != 4847.1 || st.Held != nil {
-		t.Errorf("an hour after the hold the meter at 4847.1 isn't followed: last %v, held %+v", st.Last, st.Held)
-	}
-}
-
 // A misread that follows the meter up (a ghost top digit) is held for
 // hours; then the watch restarts, or one odd frame shows, and the real
 // meter is read again. The counter follows the real meter at once: the
 // real reading is well below the held one, so it doesn't carry the hold
 // on, and it is timed from the last value published, over all the hours
-// the meter climbed under the misread.
+// the meter climbed under the misread. Once the meter has climbed more
+// than 100 x max_rise under it (2 h, 240 kWh at max_rise 2), it is held
+// for its size, and followed after one accept.
 func TestRealMeterFollowsAfterAHeldMisread(t *testing.T) {
-	for _, how := range []string{"restart", "low frame", "garbled frame"} {
+	for _, how := range []string{"restart", "low frame", "garbled frame", "restart, 2 h"} {
 		t.Run(how, func(t *testing.T) {
+			how, big := strings.CutSuffix(how, ", 2 h")
+			polls := 160 // 80 min
+			if big {
+				polls = 240
+			}
 			store := openQuickStore(t)
 			g := newRig(t, store)
 			g.now = time.Date(2026, 11, 12, 10, 0, 0, 0, time.Local)
@@ -383,7 +363,7 @@ func TestRealMeterFollowsAfterAHeldMisread(t *testing.T) {
 				v++
 				read(v)
 			}
-			for i := 0; i < 240; i++ { // 2 h of +1 a poll under a +1000 ghost
+			for i := 0; i < polls; i++ { // +1 a poll under a +1000 ghost
 				v++
 				read(v + 1000)
 			}
@@ -404,6 +384,16 @@ func TestRealMeterFollowsAfterAHeldMisread(t *testing.T) {
 				read(v)
 			}
 			st := r.Value()
+			if big {
+				if st.Held == nil || !HeldForSize(*st.Held) || r.AcceptRise(st.Held.Value) != nil {
+					t.Fatalf("the meter, %v above the last value, isn't held for its size: last %v, held %+v", v-st.Last, st.Last, st.Held)
+				}
+				for i := 0; i < 5; i++ {
+					v++
+					read(v)
+				}
+				st = r.Value()
+			}
 			if st.Held != nil || st.Last < v-5 {
 				t.Errorf("after the %s the counter doesn't follow the meter: last %v, meter %v, held %+v", how, st.Last, v, st.Held)
 			}
