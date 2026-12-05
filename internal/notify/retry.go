@@ -14,9 +14,10 @@ import (
 
 // statusRe finds the HTTP status code in a failure's text, in the forms
 // the senders use: ntfy's "status 503", shoutrrr's "status code: 503" and
-// "unexpected status code: 503 Service Unavailable", and a bare "503
-// Service Unavailable".
-var statusRe = regexp.MustCompile(`(?i)(?:status(?: code)?:?\s+"?|\bHTTP )(\d{3})\b|\b([45]\d\d) [A-Z][a-z]+`)
+// "unexpected status code: 503 Service Unavailable", Zulip's "response
+// status code unexpected: 503", Rocket.Chat's "notification failed: 503",
+// and a bare "503 Service Unavailable".
+var statusRe = regexp.MustCompile(`(?i)(?:status(?: code)?(?: unexpected)?:?\s+"?|\bHTTP |notification failed: )(\d{3})\b|\b([45]\d\d) [A-Z][a-z]+`)
 
 // smtpRe finds a mail server's reply in a failure's text: the code at the
 // start of a part ("error authenticating: 535 5.7.8 Username and Password
@@ -116,20 +117,25 @@ func Transient(msg string) bool { return TransientAt("", msg) }
 // couldn't be reached (the connection was refused, reset or dropped, it
 // timed out, the name didn't resolve), it answered with a server error
 // (HTTP 5xx), 429 (too many requests) or 408, it said it was busy in
-// words, or a mail server answered 4xx. Anything else is not tried again:
-// any other 4xx is the request's own fault (a wrong token, a topic that
-// doesn't exist), a mail server's 5xx is its final word (a refused
-// password, an unknown address), and so is an answer without a code that
-// isn't about being busy (Telegram's "Unauthorized", Slack's
-// "invalid_token"). A TLS certificate watchglass doesn't trust and a
-// server that speaks plain http on an https URL stay wrong too.
+// words, or a mail server answered 4xx. Two answers that look final are
+// tried again too, because an outage causes them: a TLS certificate
+// watchglass doesn't trust, and a success page that isn't the service's
+// (notItsPage). While the line is down, a router or a Wi-Fi login can
+// answer for the service with its own page and certificate. Anything else
+// is not tried again: any other 4xx is the request's own fault (a wrong
+// token, a topic that doesn't exist), a mail server's 5xx is its final
+// word (a refused password, an unknown address), and so is an answer
+// without a code that isn't about being busy (Telegram's "Unauthorized",
+// Slack's "invalid_token"). A server that speaks plain http on an https
+// URL stays wrong too.
 func TransientAt(label, msg string) bool {
 	low := strings.ToLower(msg)
 	switch {
-	case strings.Contains(low, "certificate"), strings.Contains(low, "x509"),
-		strings.Contains(low, "gave http response to https client"),
+	case strings.Contains(low, "gave http response to https client"),
 		strings.Contains(low, "first record does not look like a tls handshake"):
 		return false
+	case untrusted(low), strings.Contains(msg, notItsPageMark):
+		return true
 	}
 	if code, _, ok := smtpReply(label, msg); ok {
 		return code >= 400 && code < 500
@@ -174,7 +180,7 @@ func ShortCauseAt(label, msg string) string {
 		return "connection dropped"
 	case strings.Contains(low, "unreachable"), strings.Contains(low, "no route to host"), strings.Contains(low, "network is down"):
 		return "network unreachable"
-	case strings.Contains(low, "certificate"), strings.Contains(low, "x509"):
+	case untrusted(low):
 		return "untrusted certificate"
 	case strings.Contains(low, "too many requests"), strings.Contains(low, "rate limit"), strings.Contains(low, "retry after"):
 		return "rate limited"
@@ -185,6 +191,23 @@ func ShortCauseAt(label, msg string) string {
 		cause = cause[i+2:]
 	}
 	return clipCause(cause)
+}
+
+// untrusted is whether low (a failure's text in lower case) says the
+// server's TLS certificate wasn't trusted.
+func untrusted(low string) bool {
+	return strings.Contains(low, "certificate") || strings.Contains(low, "x509")
+}
+
+// notItsPageMark ends the reason for a success answer that isn't the
+// service's own (notItsPage).
+const notItsPageMark = "(a Wi-Fi login or a proxy?)"
+
+// notItsPage is the reason for a success answer that isn't the
+// service's own, most likely a Wi-Fi login page or a proxy: "a page that isn't
+// Telegram's (a Wi-Fi login or a proxy?)". TransientAt tries it again.
+func notItsPage(service string) string {
+	return "a page that isn't " + service + "'s " + notItsPageMark
 }
 
 // clipCause is the first line of cause, at most 60 runes of it.
@@ -212,6 +235,10 @@ func Describe(label, msg string) string {
 	if _, _, ok := smtpReply(label, msg); !ok {
 		if _, ok := StatusCode(msg); ok {
 			return who + " answered " + cause
+		}
+		if untrusted(strings.ToLower(msg)) {
+			// Said once, where the alert is tried again (TransientAt).
+			return who + " answered with a certificate watchglass doesn't trust (a self-signed one, or a Wi-Fi login or a router while the line is down?)"
 		}
 		if unreachable(msg) {
 			return "couldn't reach " + who + " (" + cause + ")"

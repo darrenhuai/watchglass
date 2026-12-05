@@ -161,3 +161,42 @@ func TestSendStillReachesNtfyAsText(t *testing.T) {
 		t.Errorf("X-Title = %q", gotHeaders.Get("X-Title"))
 	}
 }
+
+// A web page answering an ntfy line (a Wi-Fi login, a proxy) hasn't
+// passed the alert on: it is a failure, tried again. ntfy's own answer,
+// and a server that answers 200 with no body, still count as sent.
+func TestNtfyWebPageIsNotSent(t *testing.T) {
+	for _, c := range []struct {
+		name, ctype, body string
+		sent              bool
+	}{
+		{"ntfy's JSON", "application/json", `{"id":"x","event":"message"}`, true},
+		{"no body", "", "", true},
+		{"a Wi-Fi login page", "text/html; charset=utf-8", "<html>log in</html>", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.ctype != "" {
+					w.Header().Set("Content-Type", c.ctype)
+				}
+				_, _ = io.WriteString(w, c.body)
+			}))
+			defer ts.Close()
+			n, err := NewShoutrrr([]string{"ntfy+" + ts.URL + "/mytopic"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = n.SendLine(context.Background(), 0, "title", "body", nil)
+			switch {
+			case c.sent && err != nil:
+				t.Errorf("not sent: %v", err)
+			case !c.sent && err == nil:
+				t.Error("a web page counts as sent")
+			case !c.sent && !TransientAt("ntfy+http://h", err.Error()):
+				t.Errorf("not tried again: %v", err)
+			case !c.sent && !strings.Contains(err.Error(), "a page that isn't ntfy's"):
+				t.Errorf("failure %q doesn't say whose page it was", err)
+			}
+		})
+	}
+}

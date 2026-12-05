@@ -270,7 +270,7 @@ The region doesn't change. It stays a box on the picture as the camera sends it,
 
 tesseract reads the region as **one line of text**. Draw the box around a single line; two watches on the same camera are cheap if you need two lines. rapidocr reads a block of lines, joined with spaces.
 
-A watch that needs an engine this machine doesn't have doesn't start, and its page says what to install. A `sevenseg` watch runs on a machine with no tesseract at all.
+A watch that needs an engine this machine doesn't have doesn't start. Its page, the watch list and Home Assistant's Problem sensor say what to install, and the other watches run. Install the engine and restart watchglass. rapidocr gets 15 seconds to answer at start-up. If it takes longer, as it can on a busy machine, its watches wait while watchglass checks again for up to 2 minutes, and start if it answers. A `sevenseg` watch runs on a machine with no tesseract at all.
 
 ### How `sevenseg` reads digits
 

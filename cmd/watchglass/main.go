@@ -10,10 +10,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
@@ -158,12 +156,15 @@ func run(o options) error {
 	defer ln.Close()
 
 	var engines ocr.Engines
+	// rapidSlow: the check for rapidocr got no answer in time; it runs
+	// again in the background once the web UI is up (recheckRapidOCR).
+	var rapidSlow bool
 	demoDir := ""
 	newConfig := false // config.yaml didn't exist and was just created empty
 	if o.demo {
 		// demo-printer reads the text when tesseract is here, so the
 		// engines are found before its config is written.
-		engines = detectEngines(o.python, o.tesseract)
+		engines, rapidSlow = detectEngines(o.python, o.tesseract)
 		d, err := prepareDemo(o.tempDir, engines.Tesseract != nil)
 		if err != nil {
 			return err
@@ -209,11 +210,11 @@ func run(o options) error {
 	}()
 
 	if !o.demo {
-		engines = detectEngines(o.python, o.tesseract)
+		engines, rapidSlow = detectEngines(o.python, o.tesseract)
 	}
-	if err := checkEngines(cfg.Watches, engines); err != nil {
-		return err
-	}
+	// A watch whose engine isn't here doesn't start, and says what to
+	// install on its page, in the list and in Home Assistant; the rest
+	// run (supervisor.Start, startWatches).
 
 	needsFFmpegWatch := ""
 	for _, w := range cfg.Watches {
@@ -232,7 +233,7 @@ func run(o options) error {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := runContext()
 	defer stop()
 
 	reg := state.New(10)
@@ -246,6 +247,9 @@ func run(o options) error {
 	}()
 	sup := supervisor.New(store, reg, engines, log.Printf)
 	defer sup.StopAll()
+	if rapidSlow {
+		sup.SetRapidOCR(nil, supervisor.ErrRapidOCRChecking)
+	}
 
 	if cfg.MQTT != nil {
 		// hass.Start makes the publisher before it starts connecting, and
@@ -319,6 +323,20 @@ func run(o options) error {
 		ws.MQTTStatus = pub.Status
 	}
 	ws.OnConfigChanged = configChanged(sup, publish)
+	if rapidSlow {
+		go recheckRapidOCR(ctx, func(ctx context.Context) (*ocr.RapidOCR, error) {
+			return probeRapidOCRWithin(ctx, o.python, rapidRecheckTimeout)
+		}, func(e ocr.Engine, why error) {
+			sup.SetRapidOCR(e, why)
+			if e != nil {
+				ws.SetRapidOCR(e)
+			}
+		}, func() int {
+			// The web server's list, not the one at start-up: a watch
+			// saved while it waited starts with what was saved.
+			return ws.RetryFailed(ctx, supervisor.ErrRapidOCRChecking)
+		}, log.Printf)
+	}
 
 	if cfg.Auth == nil && !isLoopback(o.listen) {
 		// SUPERVISOR_TOKEN: the Home Assistant add-on runs this same image.
@@ -402,22 +420,15 @@ func tellStart(pub *hass.Publisher) func(string, *supervisor.StartFailure) {
 	}
 }
 
-// checkEngines is the boot-time refusal for a config that can't run: every
-// OCR watch must resolve its engine — tesseract (ocr.FindTesseract), a Python with
-// rapidocr, or the built-in seven-segment decoder — before anything
-// starts, so a missing binary is
-// one clear error at launch rather than N watches failing in the log.
-// pixel_change watches never read an engine and are skipped.
-func checkEngines(watches []config.Watch, engines ocr.Engines) error {
-	for _, w := range watches {
-		if w.Trigger.Type == "pixel_change" {
-			continue
-		}
-		if _, err := engines.For(w.Engine); err != nil {
-			return fmt.Errorf("watch %q %w", w.Name, err)
+// engineMissing is a start that failed because an engine the watch reads
+// with isn't on this machine, or hasn't answered yet.
+func engineMissing(err error) bool {
+	for _, e := range []error{ocr.ErrNoTesseract, ocr.ErrNoRapidOCR, supervisor.ErrRapidOCRChecking, supervisor.ErrRapidOCRSlow} {
+		if errors.Is(err, e) {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // startWatches starts every configured watch, logging and continuing past
@@ -435,7 +446,13 @@ func checkEngines(watches []config.Watch, engines ocr.Engines) error {
 func startWatches(ctx context.Context, sup *supervisor.Supervisor, watches []config.Watch, logf func(string, ...any)) {
 	for _, w := range watches {
 		if err := sup.Start(ctx, w); err != nil {
-			logf("ERROR: watch %q failed to start: %v (fix its config in the web UI or config.yaml)", w.Name, err)
+			if engineMissing(err) {
+				// The reason says what to install, or that the engine
+				// is checked again: the config may be fine.
+				logf("ERROR: watch %q failed to start: %s", w.Name, supervisor.WithoutName(w.Name, err))
+				continue
+			}
+			logf("ERROR: watch %q failed to start: %s (fix its config in the web UI or config.yaml)", w.Name, supervisor.WithoutName(w.Name, err))
 			continue
 		}
 		logf("watching %q (%s every %v)", w.Name, w.Trigger.Type, time.Duration(w.Interval))

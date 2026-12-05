@@ -18,9 +18,15 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # Pinned, so a release is built with the goreleaser it was checked
+      # with. The release checks first used v2.20.2, but v2.20.2 and v2.20.3
+      # have published security advisories (GHSA-qx28-5g8c-9fw6, Homebrew
+      # and AUR files; GHSA-9r5f-rcwj-xjr9, Docker build args in the log).
+      # Neither touches this config, which has no brews, aurs or dockers,
+      # but v2.20.4 fixes both and builds this config the same way.
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: "v2.20.4"
           args: release --clean ${{ github.event_name == 'workflow_dispatch' && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

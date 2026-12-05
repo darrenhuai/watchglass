@@ -641,7 +641,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 		return nil, errors.New("no Python with the rapidocr package (python3: probe failed: ModuleNotFoundError: No module named 'rapidocr')")
 	}
 
-	e, line := findEngines("", "", found(`C:\Program Files\Tesseract-OCR\tesseract.exe`), rapidNo)
+	e, line, _ := findEngines("", "", found(`C:\Program Files\Tesseract-OCR\tesseract.exe`), rapidNo)
 	if want := `engines: tesseract=C:\Program Files\Tesseract-OCR\tesseract.exe, sevenseg=built-in, rapidocr=not installed`; line != want {
 		t.Errorf("line = %q\nwant  %q", line, want)
 	}
@@ -655,7 +655,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 		t.Error("an engine nobody asked for must not put its probe error in the log")
 	}
 
-	e, line = findEngines("", "", missing, rapidOK)
+	e, line, _ = findEngines("", "", missing, rapidOK)
 	if want := "engines: tesseract=missing (" + ocr.TesseractInstall() + `, then restart watchglass; or pass -tesseract <path>), sevenseg=built-in, rapidocr=C:\Py\python.exe`; line != want {
 		t.Errorf("line = %q\nwant  %q", line, want)
 	}
@@ -664,7 +664,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 	}
 
 	// Named on the command line, a failure says why.
-	_, line = findEngines(`D:\py.exe`, `D:\tess.exe`, func(string) (string, error) { return "", errors.New(`-tesseract D:\tess.exe: not found`) }, rapidNo)
+	_, line, _ = findEngines(`D:\py.exe`, `D:\tess.exe`, func(string) (string, error) { return "", errors.New(`-tesseract D:\tess.exe: not found`) }, rapidNo)
 	for _, want := range []string{`tesseract=missing (-tesseract D:\tess.exe: not found)`, "rapidocr=unavailable (no Python with the rapidocr package"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line %q should contain %q", line, want)

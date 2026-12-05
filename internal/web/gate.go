@@ -143,7 +143,7 @@ func (s *Server) testGate(ctx context.Context, r *http.Request, wc config.Watch,
 	// gate with an engine of its own reads without letters. Test said
 	// "closed" on a lettered code the watch read, and steered the user to
 	// a pattern on '?' that made the watch skip every frame.
-	eng, err := s.engines.ForWatch(tw.GateEngine(), letters && engineName(tw.GateEngine()) == engineName(valueEngine))
+	eng, err := s.ocrEngines().ForWatch(tw.GateEngine(), letters && engineName(tw.GateEngine()) == engineName(valueEngine))
 	if err != nil {
 		gt.Note = "The gate box wasn't read: " + gt.Engine + " isn't available on this box."
 		return gt

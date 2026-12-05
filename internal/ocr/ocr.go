@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Engine turns an image into text.
@@ -74,6 +75,10 @@ func execRun(ctx context.Context, bin string, stdin []byte, args ...string) ([]b
 	return execRunEnv(ctx, nil, bin, stdin, args...)
 }
 
+// waitDelay is how long execRunEnv waits for the output pipe to close
+// after the program ends or its context does.
+const waitDelay = 2 * time.Second
+
 // execRunEnv is execRun with the environment env (nil: this process's).
 func execRunEnv(ctx context.Context, env []string, bin string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -82,6 +87,13 @@ func execRunEnv(ctx context.Context, env []string, bin string, stdin []byte, arg
 	ownConsole(cmd)
 	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(stdin)
+	// The context kills only the program itself. A launcher that runs
+	// Python as a child of its own (py.exe, a shell script without exec)
+	// leaves that child holding the output pipe, and Output would wait for
+	// it for as long as it runs: a stuck rapidocr check would hold up
+	// start-up for good. WaitDelay stops waiting for the pipe 2 s after the
+	// program ends or the context does.
+	cmd.WaitDelay = waitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

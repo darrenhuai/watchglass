@@ -18,6 +18,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/ocr"
 	"github.com/darrenhuai/watchglass/internal/runner"
 	"github.com/darrenhuai/watchglass/internal/source"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 )
 
 // Error text for people. The Go error chains watchglass produces are exact
@@ -90,9 +91,18 @@ func summarizeErr(msg string) string {
 	switch {
 	case strings.Contains(low, "refused"), strings.Contains(low, "no connection could be made"):
 		return by("Connection refused by HOST", "Connection refused")
+	case strings.Contains(low, "error number -138 occurred"):
+		// ffmpeg on Windows can't connect: a refused port and a host
+		// that doesn't answer both end this way, after 5 s.
+		return by("Couldn't connect to HOST: refused, or no answer", "Couldn't connect: refused, or no answer")
 	case strings.Contains(low, "no such host"), strings.Contains(low, "name or service not known"),
 		strings.Contains(low, "name resolution"):
 		return by("Host HOST not found", "Host not found")
+	case undecodable(msg):
+		if m := frameLimitRe.FindStringSubmatch(msg); m != nil {
+			return by("HOST sent video ffmpeg couldn't decode within "+m[1], "The camera sent video ffmpeg couldn't decode within "+m[1])
+		}
+		return by("HOST sent video ffmpeg couldn't decode in time", "The camera sent video ffmpeg couldn't decode in time")
 	case strings.Contains(low, "i/o timeout"), strings.Contains(low, "deadline exceeded"),
 		strings.Contains(low, "client.timeout"), strings.Contains(low, "timed out"), strings.Contains(low, "timeout"):
 		return by("Timed out reaching HOST", "Timed out")
@@ -125,6 +135,24 @@ func summarizeErr(msg string) string {
 		return "ffmpeg couldn't read the stream: " + lowerFirst(clip(firstLine(innermost(msg))))
 	}
 	return upperFirst(clip(firstLine(innermost(msg))))
+}
+
+var (
+	// decoderRe is ffmpeg's decoder complaining about the video it got: no
+	// keyframe yet, or the stream settings (SPS, PPS) missing or wrong.
+	decoderRe = regexp.MustCompile(`(?i)no frame!|non-existing [sp]ps|pps_?id \d+ out of range|pps id out of range|could not find ref|error constructing the frame`)
+	// frameLimitRe is the time a frame had, in the ffmpeg source's
+	// "no frame from URL in 20s: context deadline exceeded".
+	frameLimitRe = regexp.MustCompile(` in (\d[\dhms.]*): context deadline exceeded`)
+)
+
+// undecodable is a grab that ran out of time while ffmpeg was getting
+// video it couldn't decode: the camera answered, so "Timed out reaching"
+// would send people to check the network. internal/source keeps what
+// ffmpeg printed in brackets after the deadline.
+func undecodable(msg string) bool {
+	i := strings.Index(msg, "context deadline exceeded (")
+	return i >= 0 && decoderRe.MatchString(msg[i:])
 }
 
 // errHint is a second sentence for an error whose summary alone would send
@@ -593,8 +621,24 @@ func friendlyStartError(err error) string {
 		return "The gate is read with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Gate engine."
 	case gate && errors.Is(err, ocr.ErrNoRapidOCR):
 		return "The gate is read with rapidocr, and no Python with the rapidocr package was found. Run pip install rapidocr onnxruntime and restart watchglass, or switch Gate engine."
+	case errors.Is(err, supervisor.ErrRapidOCRChecking):
+		return rapidWho(gate) + ", and rapidocr didn't answer in time when watchglass started. watchglass is checking again and starts the watch if it answers."
+	case errors.Is(err, supervisor.ErrRapidOCRSlow):
+		return rapidWho(gate) + ", and rapidocr didn't answer in time, at start-up or when watchglass checked again. Check that python -c \"import rapidocr, onnxruntime\" works, then restart watchglass."
 	case errors.Is(err, ocr.ErrNoTesseract):
-		return "This trigger type reads text with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to sevenseg or rapidocr."
+		// The supervisor says whether the watch names tesseract and
+		// whether rapidocr is there to switch to (supervisor.NoTesseract).
+		who, others := "This trigger type reads text with tesseract", "sevenseg or rapidocr"
+		var nt *supervisor.NoTesseract
+		if errors.As(err, &nt) {
+			if nt.Named {
+				who = "This watch reads with tesseract"
+			}
+			if !nt.RapidOCR {
+				others = "sevenseg"
+			}
+		}
+		return who + ", and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to " + others + "."
 	case errors.Is(err, ocr.ErrNoRapidOCR):
 		return "This watch reads with rapidocr, and no Python with the rapidocr package was found. Run pip install rapidocr onnxruntime and restart watchglass, or switch Engine."
 	case strings.HasPrefix(msg, "notify: "):
@@ -609,6 +653,14 @@ func friendlyStartError(err error) string {
 		return "The source can't be used: " + strings.TrimSuffix(why, ".") + "."
 	}
 	return upperFirst(source.RedactText(msg))
+}
+
+// rapidWho is what reads with rapidocr: the gate or the watch.
+func rapidWho(gate bool) string {
+	if gate {
+		return "The gate is read with rapidocr"
+	}
+	return "This watch reads with rapidocr"
 }
 
 func joinOr(items []string) string {

@@ -234,6 +234,38 @@ func TestSourceKind(t *testing.T) {
 	}
 }
 
+// An unsupported source is named by its start only: whatever follows can
+// hold a password in a form no masking reads as a URL.
+func TestUnsupportedSourceQuotesOnlyItsStart(t *testing.T) {
+	for src, want := range map[string]string{
+		"rstp://admin:pw-secret@192.168.1.20/live":                     `"rstp://..."`,
+		"RSTP://cam/live":                                              `"RSTP://..."`,
+		"rtsp:/admin:pw-secret@192.168.1.20/live":                      `"rtsp:..."`,
+		"rtsp:admin:pw-secret@192.168.1.20/live":                       `"rtsp:..."`,
+		"rtsp//admin:pw-secret@192.168.1.20/live":                      `"rtsp..."`,
+		"rtsp ://admin:pw-secret@192.168.1.20/live":                    `"rtsp..."`,
+		"admin:pw-secret@192.168.1.20:554/live":                        `"admin:..."`,
+		"pw-secret@192.168.1.20/live":                                  `"..."`,
+		"ffmepg:-headers X-Api-Key:pw-secret -i http://192.168.1.20/x": `"ffmepg:..."`,
+		"192.168.1.20/user=admin&password=pw-secret":                   `"192.168.1.20..."`,
+		"cam.local":                                                      `"cam.local"`,
+		"averyveryverylongwordpw-secret":                                 `"averyveryverylon..."`,
+		"htpp://192.168.1.20/snap.jpg?token=pw-secret":                   `"htpp://..."`,
+		"file:///tmp/pw-secret.png":                                      `"file://..."`,
+		"\trtsp://admin:pw-secret@192.168.1.20/live":                     `"..."`,
+		"ftp://cam.local/snap.jpg?user=admin&password=pw-secret&x=a%40b": `"ftp://..."`,
+	} {
+		_, err := SourceKind(src)
+		if err == nil {
+			t.Errorf("SourceKind(%q) accepted it", src)
+			continue
+		}
+		if msg := err.Error(); strings.Contains(msg, "secret") || msg != "unsupported source "+want+": expected one of http:// https:// rtsp:// rtsps:// v4l2: dshow: ffmpeg:" {
+			t.Errorf("SourceKind(%q) = %s; want it to quote %s", src, msg, want)
+		}
+	}
+}
+
 func TestValidateRejectsBadSourceAndIntervals(t *testing.T) {
 	base := func() *Config {
 		return &Config{Watches: []Watch{{

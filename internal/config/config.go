@@ -406,7 +406,39 @@ func SourceKind(source string) (string, error) {
 		return p.kind, nil
 	}
 	return "", fmt.Errorf("unsupported source %q: expected one of "+
-		"http:// https:// rtsp:// rtsps:// v4l2: dshow: ffmpeg:", source)
+		"http:// https:// rtsp:// rtsps:// v4l2: dshow: ffmpeg:", sourceHead(source))
+}
+
+// sourceHead is as much of a source as an unsupported-source error
+// quotes: its scheme as typed ("rstp://", "ffmepg:"), or the text before
+// the first '/', '?', '&', '=' or space when it has none, at most 16
+// characters, with "..." when there was more. Nothing before an '@',
+// which is a login. Never the rest:
+// a mistyped source can hold a password in a form nothing reads as a URL
+// ("rtsp:/admin:pw@...", "admin:pw@host", "ffmepg:-headers X-Api-Key:pw"),
+// and the error goes to the console, the container log and the add-on's
+// log page.
+func sourceHead(source string) string {
+	head := source
+	if i := strings.IndexAny(source, ":/@?&= \t"); i >= 0 {
+		switch {
+		case strings.HasPrefix(source[i:], "://"):
+			head = source[:i+3]
+		case source[i] == ':':
+			head = source[:i+1]
+		case source[i] == '@':
+			head = ""
+		default:
+			head = source[:i]
+		}
+	}
+	if r := []rune(head); len(r) > 16 {
+		head = string(r[:16])
+	}
+	if head != source {
+		head += "..."
+	}
+	return head
 }
 
 // sourcePrefixes are the source spellings SourceKind accepts, with the

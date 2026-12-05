@@ -12,6 +12,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/config"
 	"github.com/darrenhuai/watchglass/internal/drift"
 	"github.com/darrenhuai/watchglass/internal/runner"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 )
 
 // driftView is what the page says about a watch's position
@@ -229,7 +230,7 @@ func (s *Server) moveBox(w http.ResponseWriter, r *http.Request) {
 	s.sup.Drift.Retake(name)
 	s.sup.Drift.BoxMoved(name, canonical.Region)
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
-		s.logf("ERROR: move box %s: saved, but restart failed: %v. The watch is now stopped.", name, err)
+		s.logf("ERROR: move box %s: saved, but restart failed: %s. The watch is now stopped.", name, supervisor.WithoutName(name, err))
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
 			Title:   "Moved the box, but the watch didn't restart",
 			Message: "The new box is in " + s.configFile() + ", but " + name + " is stopped until you fix this and save again.",
