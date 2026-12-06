@@ -66,7 +66,10 @@ type Supervisor struct {
 	store   *history.Store
 	reg     *state.Registry
 	engines ocr.Engines
-	logf    func(string, ...any)
+	// rapidWhy is why rapidocr can't be used yet while it is checked
+	// again, or nil (SetRapidOCR).
+	rapidWhy error
+	logf     func(string, ...any)
 	// sendGrace is StopAll's wait for alerts still being sent; tests
 	// shorten it.
 	sendGrace time.Duration
@@ -135,7 +138,7 @@ func (s *Supervisor) start(ctx context.Context, w config.Watch) error {
 	// the engine the watch names — tesseract unless it says sevenseg.
 	var engine ocr.Engine
 	if w.Trigger.Type != "pixel_change" {
-		engine, err = s.engines.ForWatch(w.Engine, w.Letters)
+		engine, err = s.engineFor(w.Engine, w.Letters)
 		if err != nil {
 			return fmt.Errorf("watch %q %w", w.Name, err)
 		}

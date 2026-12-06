@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 )
 
 func TestSummarizeErr(t *testing.T) {
@@ -182,6 +183,23 @@ func TestFriendlyStartError(t *testing.T) {
 	tess := fmt.Errorf("watch %q %w", "cam", ocr.ErrNoTesseract)
 	if got := friendlyStartError(tess); !strings.HasPrefix(got, "This trigger type reads text with tesseract") {
 		t.Errorf("tesseract: got %q", got)
+	}
+	// The supervisor's reason says whether the watch names tesseract and
+	// whether rapidocr is there: the hint offers only an engine that is.
+	install := ", and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to "
+	for _, c := range []struct {
+		nt   supervisor.NoTesseract
+		want string
+	}{
+		{supervisor.NoTesseract{}, "This trigger type reads text with tesseract" + install + "sevenseg."},
+		{supervisor.NoTesseract{RapidOCR: true}, "This trigger type reads text with tesseract" + install + "sevenseg or rapidocr."},
+		{supervisor.NoTesseract{Named: true}, "This watch reads with tesseract" + install + "sevenseg."},
+		{supervisor.NoTesseract{Named: true, RapidOCR: true}, "This watch reads with tesseract" + install + "sevenseg or rapidocr."},
+	} {
+		err := fmt.Errorf("watch %q %w", "cam", &c.nt)
+		if got := friendlyStartError(err); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.nt, got, c.want)
+		}
 	}
 }
 

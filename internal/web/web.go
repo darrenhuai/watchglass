@@ -111,8 +111,11 @@ type Server struct {
 	sup     *supervisor.Supervisor
 	reg     *state.Registry
 	engines ocr.Engines
-	tmpl    *template.Template
-	logf    func(string, ...any)
+	// enginesMu guards engines against SetRapidOCR, which main calls once
+	// a second check for rapidocr ends.
+	enginesMu sync.RWMutex
+	tmpl      *template.Template
+	logf      func(string, ...any)
 	// frames caps the decoded frames the snapshot and Test routes hold at
 	// once (frameslot.go).
 	frames chan struct{}
@@ -1223,7 +1226,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		// pill shows the state, and the flash turns into a warning with the
 		// reason rather than a plain "Created"; log loudly here too so it
 		// doesn't slip by unnoticed in server logs.
-		s.logf("ERROR: create %s: watch saved to config.yaml but failed to start: %v", name, err)
+		s.logf("ERROR: create %s: watch saved to config.yaml but failed to start: %s", name, supervisor.WithoutName(name, err))
 		startReason = friendlyStartError(err)
 		if !strings.HasSuffix(startReason, ".") {
 			startReason += "."
@@ -1307,8 +1310,8 @@ func (s *Server) detailFor(r *http.Request, wc config.Watch) detailData {
 		Watch:              wc,
 		SavedInterval:      saved,
 		Status:             s.statusFor(wc.Name, s.isRunning(wc.Name)),
-		TesseractAvailable: s.engines.Tesseract != nil,
-		RapidOCRAvailable:  s.engines.RapidOCR != nil,
+		TesseractAvailable: s.ocrEngines().Tesseract != nil,
+		RapidOCRAvailable:  s.ocrEngines().RapidOCR != nil,
 		TesseractInstall:   ocr.TesseractInstall(),
 		Fresh:              isFresh(wc),
 		ShowTLS:            strings.HasPrefix(wc.Source, "https://") || wc.TLSInsecure,
@@ -1738,7 +1741,7 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 	if _, ok := r.Form["engine"]; ok {
 		letters = r.FormValue("letters") == "on"
 	}
-	engine, err := s.engines.ForWatch(engName, letters)
+	engine, err := s.ocrEngines().ForWatch(engName, letters)
 	switch {
 	case errors.Is(err, ocr.ErrNoTesseract):
 		res.Note = "tesseract isn't installed, so this shows the crop only. Install it (" + ocr.TesseractInstall() + ") and restart watchglass to read text, or for a digit display try Engine: sevenseg."
@@ -2311,10 +2314,11 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		// even though config.yaml now holds the new config — s.isRunning
 		// will correctly read false and the dashboard/detail page will show
 		// it stopped, not a stale healthy LED. Say so explicitly here too.
-		s.logf("ERROR: save %s: saved, but restart failed: %v; the watch is now stopped", name, err)
+		s.logf("ERROR: save %s: saved, but restart failed: %s; the watch is now stopped", name, supervisor.WithoutName(name, err))
+		didnt, stays := notRestarted(name, err)
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
-			Title:     "Saved, but the watch didn't restart",
-			Message:   "The new settings are in " + s.configFile() + ", but " + name + " is stopped until you fix this and save again.",
+			Title:     "Saved, but the watch " + didnt,
+			Message:   "The new settings are in " + s.configFile() + ", but " + stays,
 			Reason:    friendlyStartError(err),
 			Detail:    err.Error(),
 			BackURL:   backURL,
@@ -2382,10 +2386,11 @@ func (s *Server) blockedTrigger(base, updated config.Watch) string {
 	if t == "pixel_change" || (t == base.Trigger.Type && engineName(updated.Engine) == engineName(base.Engine)) {
 		return ""
 	}
-	switch missingEngine(updated.Engine, s.engines.Tesseract != nil, s.engines.RapidOCR != nil) {
+	engines := s.ocrEngines()
+	switch missingEngine(updated.Engine, engines.Tesseract != nil, engines.RapidOCR != nil) {
 	case "tesseract":
 		alt := "sevenseg"
-		if s.engines.RapidOCR != nil {
+		if engines.RapidOCR != nil {
 			alt = "sevenseg or rapidocr"
 		}
 		return t + " reads text with tesseract, and tesseract isn't installed on this box, so saving this would stop the watch. Nothing was saved: switch Engine to " + alt + ", or install tesseract (" + ocr.TesseractInstall() + ") and restart watchglass."
@@ -2393,6 +2398,33 @@ func (s *Server) blockedTrigger(base, updated config.Watch) string {
 		return t + " reads text with rapidocr, and no Python with the rapidocr package was found, so saving this would stop the watch. Nothing was saved: run pip install rapidocr onnxruntime and restart watchglass, or switch Engine."
 	}
 	return ""
+}
+
+// ocrEngines is the engines this box has, as watchglass found them.
+func (s *Server) ocrEngines() ocr.Engines {
+	s.enginesMu.RLock()
+	defer s.enginesMu.RUnlock()
+	return s.engines
+}
+
+// RetryFailed starts again each watch whose last start failed for cause
+// (supervisor.RetryFailed), with the settings config.yaml has now: a watch
+// saved while it waited, whose restart failed for the same cause, starts
+// with what was saved, not what it had at start-up. It holds applyMu, so
+// no save, create or delete is half done meanwhile. It returns how many
+// of them now run.
+func (s *Server) RetryFailed(ctx context.Context, cause error) int {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	return s.sup.RetryFailed(ctx, s.Watches(), cause)
+}
+
+// SetRapidOCR hands the pages the rapidocr engine a second check found
+// after start-up, so the form offers it and Test reads with it.
+func (s *Server) SetRapidOCR(e ocr.Engine) {
+	s.enginesMu.Lock()
+	defer s.enginesMu.Unlock()
+	s.engines.RapidOCR = e
 }
 
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {

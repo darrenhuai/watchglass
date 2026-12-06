@@ -88,7 +88,11 @@ After `health_after` failed polls in a row (3 by default), whether the grab fail
 
 The alert titles are `watchglass: <name> (down)` and `watchglass: <name> (healthy)`, with bodies like `<name>: no reading for 3 consecutive polls: …` and `<name>: stream recovered`.
 
-A watch whose polls keep failing logs the error at the first one, again when the error changes, and every 10 minutes while it lasts. A stream ffmpeg can't decode (H.264 or H.265 without the settings it needs, no keyframe, scrambled video) makes it print a line for every frame, tens of KB on each poll; the log and the alert get the first two and the last two different lines of that. A grab that runs out of time counts as the same error whatever ffmpeg printed in it.
+A watch whose polls keep failing logs the error at the first one, again when the error changes, and every 10 minutes while it lasts. A grab that runs out of time counts as the same error whatever ffmpeg printed in it.
+
+A stream ffmpeg can't decode (H.264 or H.265 without the settings it needs, no keyframe, scrambled video) makes it print a line for every frame, tens of KB on each poll. The log and the alert get the first two and the last two different lines of that. When the grab runs out of time like this, the watch's page says something like "HOST sent video ffmpeg couldn't decode within 20s", not that it timed out reaching the camera: the camera did answer.
+
+On Windows, ffmpeg can't always tell a camera that refuses the connection from one that doesn't answer. When it can't, the page says "Couldn't connect to HOST: refused, or no answer".
 
 ## When the camera moves
 

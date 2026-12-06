@@ -90,19 +90,19 @@ func TestTelegramFailuresAreFailures(t *testing.T) {
 	}{
 		{"200 ok:true", answer(200, `{"ok":true,"result":{"message_id":7,"chat":{"id":1,"type":"private"},"date":1,"text":"x"}}`), true, false, ""},
 		{"200 ok:false", answer(200, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`), false, true, "Internal Server Error"},
-		{"200 ok:false, no description", answer(200, `{"ok":false}`), false, false, "isn't Telegram's"},
-		{"200 with other JSON", answer(200, `{"login":"needed"}`), false, false, "isn't Telegram's"},
-		{"200 null", answer(200, `null`), false, false, "isn't Telegram's"},
-		{"200 empty", answer(200, ""), false, false, "isn't Telegram's"},
-		{"200 HTML (a Wi-Fi login page)", answer(200, "<html>log in</html>"), false, false, "isn't Telegram's"},
-		{"200 with more than any answer", answer(200, `{"ok":true,"result":"`+strings.Repeat("x", telegramAnswerMax)+`"}`), false, false, "isn't Telegram's"},
+		{"200 ok:false, no description", answer(200, `{"ok":false}`), false, true, "isn't Telegram's"},
+		{"200 with other JSON", answer(200, `{"login":"needed"}`), false, true, "isn't Telegram's"},
+		{"200 null", answer(200, `null`), false, true, "isn't Telegram's"},
+		{"200 empty", answer(200, ""), false, true, "isn't Telegram's"},
+		{"200 HTML (a Wi-Fi login page)", answer(200, "<html>log in</html>"), false, true, "isn't Telegram's"},
+		{"200 with more than any answer", answer(200, `{"ok":true,"result":"`+strings.Repeat("x", telegramAnswerMax)+`"}`), false, true, "isn't Telegram's"},
 		{"302 to a login page", func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/login") {
 				_, _ = io.WriteString(w, "<html>log in</html>")
 				return
 			}
 			http.Redirect(w, r, "/login?from="+r.URL.Path, http.StatusFound)
-		}, false, false, "isn't Telegram's"},
+		}, false, true, "isn't Telegram's"},
 		{"a redirect loop", func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, r.URL.Path, http.StatusTemporaryRedirect)
 		}, false, false, "redirects"},
@@ -136,9 +136,11 @@ func TestTelegramFailuresAreFailures(t *testing.T) {
 		})
 	}
 
+	// A router answering for Telegram while the line is down has a
+	// certificate of its own: the alert is tried again.
 	t.Run("a certificate that isn't trusted", func(t *testing.T) {
 		telegramServer(t, false, answer(200, `{"ok":true,"result":{}}`))
-		checkTelegram(t, sendTelegram(t), false, false, "certificate")
+		checkTelegram(t, sendTelegram(t), false, true, "certificate")
 	})
 	for _, c := range []struct {
 		name  string
@@ -184,7 +186,8 @@ func checkTelegram(t *testing.T, err error, sent, again bool, words string) {
 	}
 }
 
-// The other services' lines keep shoutrrr's own clients.
+// A webhook line and a Matrix line with an access token keep shoutrrr's
+// own clients (Discord, Slack and PagerDuty have busyHTTP, busy.go).
 func TestOnlyTelegramAndMatrixLoginsHaveTheirOwnClient(t *testing.T) {
 	hits := make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { hits <- r.URL.Path }))

@@ -159,6 +159,25 @@ func TestSummarizeErrFFmpegNoFrameInTime(t *testing.T) {
 			"Timed out reaching 127.0.0.1:9852"},
 		{"a local device", "grab: ffmpeg: no frame from the device in 20s: context deadline exceeded (signal: killed)",
 			"Timed out"},
+		// The camera answered, but sent video ffmpeg couldn't decode: no
+		// keyframe, or stream settings missing. The outputs are
+		// internal/source's, as it shortens them (K22's fixtures).
+		{"no keyframe", "no reading for 3 consecutive polls: grab: ffmpeg: no frame from rtsp://admin:xxxxx@127.0.0.1:9911/nokey in 20s: context deadline exceeded (exit status 1: [h264 @ 000001885468be80] non-existing PPS 0 referenced\n[h264 @ 000001885468be80] no frame!)",
+			"127.0.0.1:9911 sent video ffmpeg couldn't decode within 20s"},
+		{"pps out of range", "grab: ffmpeg: no frame from rtsp://192.0.2.7:554/stream in 20s: context deadline exceeded (exit status 1: [h264 @ 0000029232b3ca40] non-existing PPS 1 referenced\n...\n[h264 @ 0000029232b3ca40] pps_id 477 out of range)",
+			"192.0.2.7:554 sent video ffmpeg couldn't decode within 20s"},
+		{"hevc refs", "grab: ffmpeg: no frame from rtsp://192.0.2.7:554/stream in 15s: context deadline exceeded (exit status 1: [hevc @ 000001a5ca2828c0] Could not find ref with POC -5\n[hevc @ 000001a5ca2828c0] Error constructing the frame RPS.)",
+			"192.0.2.7:554 sent video ffmpeg couldn't decode within 15s"},
+		{"linux, killed", "grab: ffmpeg: no frame from rtsp://192.0.2.7:554/stream in 10s: context deadline exceeded (signal: killed: [h264 @ 0x55d0c0a1b2c0] non-existing PPS 0 referenced)",
+			"192.0.2.7:554 sent video ffmpeg couldn't decode within 10s"},
+		// What ffmpeg printed before the deadline doesn't count.
+		{"decoder words before the deadline", "grab: ffmpeg: no frame from rtsp://192.0.2.7:554/no-frame!/stream in 20s: context deadline exceeded (exit status 1)",
+			"Timed out reaching 192.0.2.7:554"},
+		// ffmpeg on Windows that couldn't connect, refused or not answered.
+		{"windows -138", "no reading for 3 consecutive polls: grab: ffmpeg: exit status 0xffffff76: [tcp @ 000001b5c30f5600] Connection to tcp://127.0.0.1:9919 failed: Error number -138 occurred\r\n[in#0 @ 000001b5c30f4e80] Error opening input: Error number -138 occurred\r\nError opening input file http://admin:xxxxx@127.0.0.1:9919/snap.jpg.\r\nError opening input files: Error number -138 occurred",
+			"Couldn't connect to 127.0.0.1:9919: refused, or no answer"},
+		{"windows -138 through a proxy", "grab: ffmpeg: exit status 0xffffff76: [tcp @ 0000] Connection to tcp://10.0.0.5:3128 failed: Error number -138 occurred\r\nError opening input file http://cam.local/snap.jpg.\r\nError opening input files: Error number -138 occurred",
+			"Couldn't connect to cam.local: refused, or no answer"},
 	}
 	for _, c := range cases {
 		if got := withHint(summarizeErr(c.msg), c.msg); got != c.want {

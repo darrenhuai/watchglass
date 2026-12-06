@@ -18,15 +18,24 @@ func TestBootRefusalShowsNoSourcePassword(t *testing.T) {
 	cases := []struct {
 		name, source, want string
 	}{
-		{"password in the URL", "ftp://admin:hunter2@cam.local/snap.jpg", "ftp://admin:xxxxx@cam.local/snap.jpg"},
-		{"password in the query", "ftp://cam.local/snap.jpg?user=admin&password=hunter2", "password=xxxxx"},
-		{"token in the query", "smb://cam.local/snap.jpg?token=hunter2", "token=xxxxx"},
+		{"password in the URL", "ftp://admin:hunter2@cam.local/snap.jpg", `"ftp://..."`},
+		{"password in the query", "ftp://cam.local/snap.jpg?user=admin&password=hunter2", `"ftp://..."`},
+		{"token in the query", "smb://cam.local/snap.jpg?token=hunter2", `"smb://..."`},
+		{"a typo in the scheme", "rstp://admin:hunter2@192.168.1.20/live", `"rstp://..."`},
+		{"one slash", "rtsp:/admin:hunter2@192.168.1.20/live", `"rtsp:..."`},
+		{"no slashes", "rtsp:admin:hunter2@192.168.1.20/live", `"rtsp:..."`},
+		{"no colon", "rtsp//admin:hunter2@192.168.1.20/live", `"rtsp..."`},
+		{"no scheme", "admin:hunter2@192.168.1.20:554/live", `"admin:..."`},
+		{"no scheme, password in the path", "192.168.1.20/user=admin&password=hunter2", `"192.168.1.20..."`},
+		{"a space", "rtsp ://admin:hunter2@192.168.1.20/live", `"rtsp..."`},
+		{"ffmpeg misspelt", "ffmepg:-headers X-Api-Key:hunter2 -i http://192.168.1.20/snap.jpg", `"ffmepg:..."`},
+		{"a login with no user", "hunter2@192.168.1.20/live", `"..."`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			p := filepath.Join(dir, "config.yaml")
-			yml := "watches:\n  - name: printer\n    source: \"" + c.source + "\"\n"
+			yml := "watches:\n  - name: printer\n    source: '" + c.source + "'\n"
 			if err := os.WriteFile(p, []byte(yml), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -38,8 +47,8 @@ func TestBootRefusalShowsNoSourcePassword(t *testing.T) {
 			if strings.Contains(msg, "hunter2") {
 				t.Errorf("the boot error shows the password: %s", msg)
 			}
-			if !strings.Contains(msg, "unsupported source") || !strings.Contains(msg, c.want) {
-				t.Errorf("boot error = %s; want the refusal with %q", msg, c.want)
+			if want := "unsupported source " + c.want + ": expected one of"; !strings.Contains(msg, want) {
+				t.Errorf("boot error = %s; want %q", msg, want)
 			}
 		})
 	}
