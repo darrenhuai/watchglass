@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
 )
 
@@ -209,21 +211,81 @@ func prepareDemo(root string, readText bool) (demoFiles, error) {
 }
 
 // detectEngines finds the OCR engines this box has and says what it found
-// in one log line (engineReport).
-func detectEngines(python, tesseract string) ocr.Engines {
-	engines, line := findEngines(python, tesseract, ocr.FindTesseract, probeRapidOCR)
+// in one log line (engineReport). rapidSlow is a check for rapidocr that
+// got no answer in time: main checks again in the background.
+func detectEngines(python, tesseract string) (engines ocr.Engines, rapidSlow bool) {
+	engines, line, rapidSlow := findEngines(python, tesseract, ocr.FindTesseract, probeRapidOCR)
 	log.Print(line)
-	return engines
+	return engines, rapidSlow
 }
 
-// probeRapidOCR is ocr.DetectRapidOCR with a deadline. rapidocr is a Python
-// package, so being on PATH proves nothing (on Windows python3 is usually
-// the Store stub): the probe imports it, bounded so a wedged interpreter
-// can't hold up boot.
+// rapidProbeTimeout bounds the check for rapidocr at start-up, so a wedged
+// interpreter can't hold up boot. rapidRecheckTimeout bounds the second
+// check, after a first that ran out of time: it runs in the background,
+// while everything else is up, so it can wait longer for a slow machine.
+const (
+	rapidProbeTimeout   = 15 * time.Second
+	rapidRecheckTimeout = 2 * time.Minute
+)
+
+// probeTimedOut is a check for rapidocr that ran out of time: that says
+// nothing about whether rapidocr is installed.
+type probeTimedOut struct{ err error }
+
+func (p *probeTimedOut) Error() string { return p.err.Error() }
+func (p *probeTimedOut) Unwrap() error { return p.err }
+
+// probeRapidOCR is ocr.DetectRapidOCR with the start-up deadline. rapidocr
+// is a Python package, so being on PATH proves nothing (on Windows python3
+// is usually the Store stub): the probe imports it.
 func probeRapidOCR(python string) (*ocr.RapidOCR, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return probeRapidOCRWithin(context.Background(), python, rapidProbeTimeout)
+}
+
+// probeRapidOCRWithin is ocr.DetectRapidOCR bounded by d, with a check
+// that ran out of time marked as one (probeTimedOut).
+func probeRapidOCRWithin(ctx context.Context, python string, d time.Duration) (*ocr.RapidOCR, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	return ocr.DetectRapidOCR(ctx, python)
+	r, err := ocr.DetectRapidOCR(ctx, python)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, &probeTimedOut{err}
+	}
+	return r, err
+}
+
+// recheckRapidOCR checks for rapidocr a second time, after the check at
+// start-up ran out of time. The watches that read with it didn't start
+// meanwhile, and say why (supervisor.ErrRapidOCRChecking). found hears the
+// result: the engine, or nil with why it still can't be used
+// (supervisor.ErrRapidOCRSlow when this check ran out of time too, nil
+// when rapidocr isn't installed). retry then starts the waiting watches,
+// which run, or fail again with the new reason. Nothing happens when ctx
+// ends first: watchglass is stopping.
+func recheckRapidOCR(ctx context.Context, check func(context.Context) (*ocr.RapidOCR, error), found func(ocr.Engine, error), retry func() int, logf func(string, ...any)) {
+	r, err := check(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	var slow *probeTimedOut
+	switch {
+	case err == nil:
+		found(r, nil)
+		logf("engines: rapidocr=%s (it answered when checked again); starting the watches that read with it", r.Python)
+	case errors.As(err, &slow):
+		found(nil, supervisor.ErrRapidOCRSlow)
+		logf("engines: rapidocr didn't answer within %s when checked again either; the watches that read with it stay stopped until watchglass restarts", rapidRecheckTimeout)
+	default:
+		found(nil, nil)
+		logf("engines: rapidocr=unavailable (%v)", err)
+	}
+	retry()
+}
+
+// runContext is the context run serves under: it ends on Ctrl+C or
+// SIGTERM. Tests end it themselves.
+var runContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // findEngines is detectEngines with the lookups passed in, for tests.
@@ -233,7 +295,7 @@ func probeRapidOCR(python string) (*ocr.RapidOCR, error) {
 // normal case, so it is one word in the line; the probe's reasons are only
 // spelled out when -python named an interpreter, which says the user
 // expects it to work.
-func findEngines(python, tesseract string, findTess func(string) (string, error), probeRapid func(string) (*ocr.RapidOCR, error)) (ocr.Engines, string) {
+func findEngines(python, tesseract string, findTess func(string) (string, error), probeRapid func(string) (*ocr.RapidOCR, error)) (ocr.Engines, string, bool) {
 	engines := ocr.Engines{SevenSeg: ocr.NewSevenSeg()}
 	var tessNote, rapidNote string
 	if bin, err := findTess(tesseract); err == nil {
@@ -244,15 +306,24 @@ func findEngines(python, tesseract string, findTess func(string) (string, error)
 	} else {
 		tessNote = "missing (" + ocr.TesseractInstall() + ", then restart watchglass; or pass -tesseract <path>)"
 	}
-	if rapid, err := probeRapid(python); err == nil {
+	var slow *probeTimedOut
+	rapid, err := probeRapid(python)
+	if err == nil {
 		engines.RapidOCR = rapid
 		rapidNote = rapid.Python
+	} else if errors.As(err, &slow) {
+		// It may well be installed: a busy machine can take that long to
+		// load it.
+		rapidNote = "didn't answer within " + rapidProbeTimeout.String() + ", checking again in the background"
+		if python != "" {
+			rapidNote += " (" + err.Error() + ")"
+		}
 	} else if python != "" {
 		rapidNote = fmt.Sprintf("unavailable (%v)", err)
 	} else {
 		rapidNote = "not installed"
 	}
-	return engines, "engines: tesseract=" + tessNote + ", sevenseg=built-in, rapidocr=" + rapidNote
+	return engines, "engines: tesseract=" + tessNote + ", sevenseg=built-in, rapidocr=" + rapidNote, slow != nil
 }
 
 // dialAddr is a host:port that reaches a server listening on listen: a

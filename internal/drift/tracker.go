@@ -544,7 +544,7 @@ func (t *Tracker) take(img image.Image, at time.Time, fw, fh int) {
 	t.board.noteHome(t.name, false)
 	if t.ref == nil {
 		t.unusable(Status{State: Unusable, Small: true}, at,
-			fmt.Sprintf("watch %s: its box leaves too little of the picture around it to notice a move by", t.name))
+			fmt.Sprintf("watch %s: its box leaves too little of the picture around it to notice if the camera moves", t.name))
 		t.saveRef(old)
 		return
 	}

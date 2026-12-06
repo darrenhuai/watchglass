@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -53,6 +55,7 @@ type target struct {
 	ntfy   string // the ntfy HTTP endpoint, or ""
 	sender *router.ServiceRouter
 	login  *matrixLogin // for a Matrix line with a user and a password, or nil
+	title  bool         // the service takes a title (takesTitle)
 }
 
 // Shoutrrr is a Notifier backed by the shoutrrr library, fanning out a
@@ -95,17 +98,63 @@ func NewShoutrrr(urls []string) (*Shoutrrr, error) {
 // and watchglass does that at the first send (matrix.go).
 func (t *target) newSender() error {
 	var err error
+	t.title = takesTitle(t.url)
 	if p, ok := matrixUser(t.url); ok {
 		t.login = matrixLoginFor(p)
 		t.sender, err = shoutrrr.CreateSenderWithOptions(types.SenderOptions{HTTPClient: matrixHTTP{t.login}}, matrixSenderURL(p))
 		return err
 	}
 	var opts types.SenderOptions
-	if scheme, _, _ := strings.Cut(strings.TrimSpace(t.url), ":"); strings.EqualFold(scheme, "telegram") {
+	switch scheme, _, _ := strings.Cut(strings.TrimSpace(t.url), ":"); strings.ToLower(scheme) {
+	case "telegram":
 		opts.HTTPClient = telegramClient
+	case "discord":
+		opts.HTTPClient = discordClient
+	case "slack", "pagerduty":
+		opts.HTTPClient = bodylessBusy
+	case "bark":
+		opts.HTTPClient = barkClient
 	}
-	t.sender, err = shoutrrr.CreateSenderWithOptions(opts, t.url)
+	t.sender, err = shoutrrr.CreateSenderWithOptions(opts, pagerDutyWithPort(t.url))
 	return err
+}
+
+// pagerDutyWithPort gives a pagerduty:// URL with no port the HTTPS port,
+// and one with no host PagerDuty's events host. shoutrrr v0.17.1 doesn't
+// apply its own defaults for them, so pagerduty://events.pagerduty.com/KEY
+// posted to https://events.pagerduty.com:0 and every alert was lost. Any
+// other URL is returned as it is.
+func pagerDutyWithPort(u string) string {
+	scheme, _, _ := strings.Cut(strings.TrimSpace(u), ":")
+	if !strings.EqualFold(scheme, "pagerduty") {
+		return u
+	}
+	p, err := url.Parse(strings.TrimSpace(u))
+	if err != nil || p.Port() != "" {
+		return u
+	}
+	host := p.Hostname()
+	if host == "" {
+		host = "events.pagerduty.com"
+	}
+	p.Host = net.JoinHostPort(host, "443")
+	return p.String()
+}
+
+// noTitle are the services that turn down a send with a title, in
+// shoutrrr v0.17.1: it isn't one of their options, and they check the
+// options before sending ("not a valid config key: title"), so every alert
+// to them failed. Every other service takes it, as an option or from the
+// send's params (notifiarr), or lets it pass. TestTitleOnlyWhereTaken
+// checks this against every service shoutrrr has.
+var noTitle = map[string]bool{"wecom": true, "mqtt": true, "mqtts": true, "pagerduty": true}
+
+// takesTitle is whether a send to the notify URL u may pass the alert's
+// title.
+func takesTitle(u string) bool {
+	scheme, _, _ := strings.Cut(strings.TrimSpace(u), ":")
+	scheme, _, _ = strings.Cut(strings.ToLower(scheme), "+")
+	return !noTitle[scheme]
 }
 
 // initProblem is shoutrrr's reason a URL can't be used, without the
@@ -225,5 +274,9 @@ func (t *target) send(ctx context.Context, title, body string) error {
 			return fmt.Errorf("matrix: %w", err)
 		}
 	}
-	return errors.Join(t.sender.Send(body, &types.Params{"title": title})...)
+	var params *types.Params
+	if t.title {
+		params = &types.Params{"title": title}
+	}
+	return errors.Join(t.sender.Send(body, params)...)
 }

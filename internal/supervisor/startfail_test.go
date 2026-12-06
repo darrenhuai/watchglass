@@ -322,3 +322,47 @@ func waitLong(t *testing.T, what string, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A log line that names the watch doesn't name it again from the error.
+func TestWithoutName(t *testing.T) {
+	for _, c := range []struct{ err, want string }{
+		{`watch "text" needs OCR but tesseract wasn't found`, "needs OCR but tesseract wasn't found"},
+		{`watch "text": notify: line 1 (ntfy://ntfy.sh): no topic`, "notify: line 1 (ntfy://ntfy.sh): no topic"},
+		{`watch "text" gate: needs the rapidocr engine`, "gate: needs the rapidocr engine"},
+		{`watch "text" already running`, "already running"},
+		{`watch "other" already running`, `watch "other" already running`},
+		{`runner: no region`, `runner: no region`},
+	} {
+		if got := WithoutName("text", errors.New(c.err)); got != c.want {
+			t.Errorf("WithoutName(%q) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// A missing tesseract says whether the watch names it and whether rapidocr
+// is there, and is still ocr.ErrNoTesseract.
+func TestNoTesseractSaysWhatTheWatchNamed(t *testing.T) {
+	for _, c := range []struct {
+		engine string
+		rapid  bool
+		want   NoTesseract
+	}{
+		{"", false, NoTesseract{}},
+		{"tesseract", false, NoTesseract{Named: true}},
+		{"", true, NoTesseract{RapidOCR: true}},
+		{"tesseract", true, NoTesseract{Named: true, RapidOCR: true}},
+	} {
+		s := &Supervisor{}
+		if c.rapid {
+			s.engines.RapidOCR = ocr.NewSevenSeg()
+		}
+		_, err := s.engineFor(c.engine, false)
+		var nt *NoTesseract
+		if !errors.Is(err, ocr.ErrNoTesseract) || !errors.As(err, &nt) || *nt != c.want {
+			t.Errorf("engine %q, rapidocr %v: err = %#v, want %+v", c.engine, c.rapid, err, c.want)
+		}
+		if err.Error() != ocr.ErrNoTesseract.Error() {
+			t.Errorf("the text changed: %q", err)
+		}
+	}
+}

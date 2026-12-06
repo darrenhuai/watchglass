@@ -609,7 +609,7 @@ func TestTooPlainStaysUnusableAndSaysSoOnce(t *testing.T) {
 		frame  func(int64) image.Image
 		says   string
 	}{
-		{"whole frame", config.Region{X: 0, Y: 0, W: 1, H: 1}, func(s int64) image.Image { return camera(view(photo, 0, 0), plain, 3, s) }, "leaves too little of the picture around it"},
+		{"whole frame", config.Region{X: 0, Y: 0, W: 1, H: 1}, func(s int64) image.Image { return camera(view(photo, 0, 0), plain, 3, s) }, "leaves too little of the picture around it to notice if the camera moves"},
 		{"plain wall", sonyBox, wall, "too plain, or changes too much"},
 	} {
 		var lines []string

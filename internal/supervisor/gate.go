@@ -17,7 +17,7 @@ func (s *Supervisor) gateEngine(w config.Watch, r *runner.Runner) error {
 	if w.Gate == nil || sameEngine(w.GateEngine(), w.Engine) {
 		return nil
 	}
-	e, err := s.engines.For(w.GateEngine())
+	e, err := s.engineFor(w.GateEngine(), false)
 	if err != nil {
 		return fmt.Errorf("watch %q gate: %w", w.Name, err)
 	}

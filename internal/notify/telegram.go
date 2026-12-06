@@ -32,9 +32,10 @@ const telegramAnswerMax = 1 << 20
 
 // telegramNotItsAnswer is the reason when something took the request and
 // answered with a success that isn't Telegram's JSON: most likely a Wi-Fi
-// login page or a proxy. It isn't tried again (TransientAt): whatever
-// answered will answer the same way until someone deals with it.
-const telegramNotItsAnswer = "a page that isn't Telegram's (a Wi-Fi login or a proxy?)"
+// login page or a proxy, or a router answering for Telegram while the
+// line is down. An alert is tried again (TransientAt); Send test
+// notification says it at once.
+var telegramNotItsAnswer = notItsPage("Telegram")
 
 func (t telegramHTTP) Do(req *http.Request) (*http.Response, error) {
 	resp, err := t.client.Do(req)

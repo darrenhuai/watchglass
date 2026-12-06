@@ -44,7 +44,7 @@ func failingWatches() map[string]struct {
 	}{
 		"notify line":   {line, "Notify line 2 (ntfy://ntfy.sh) can't be used: no topic: add a topic name after the slash, for example ntfy://ntfy.sh/my-topic."},
 		"matrix option": {matrix, "Notify line 1 (matrix://127.0.0.1:1) can't be used: the matrix URL has an option it doesn't take: nosuchoption. Its options are disabletls, room, rooms, title."},
-		"engine":        {engine, "This trigger type reads text with tesseract, and tesseract isn't installed. Install it ("},
+		"engine":        {engine, "This watch reads with tesseract, and tesseract isn't installed. Install it ("},
 		"gate engine":   {gate, "The gate is read with rapidocr, and no Python with the rapidocr package was found."},
 		"source":        {src, "The source can't be used: unsupported source: expected one of http:// https://"},
 		"header":        {header, `The source can't be used: headers: header must look like "Name: value".`},
