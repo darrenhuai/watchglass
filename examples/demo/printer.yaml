@@ -12,9 +12,9 @@ watches:
     region: {x: 0.0312, y: 0.4167, w: 0.9375, h: 0.2222}
     # Fires on the text itself. Needs tesseract on PATH, or add
     # `engine: rapidocr` with a Python that has `pip install rapidocr
-    # onnxruntime`. Without one of them watchglass won't start with this
-    # watch in its config. No OCR engine at all? Swap in the pixel_change
-    # block below.
+    # onnxruntime`. Without one of them this watch doesn't start, and its
+    # page says what to install. No OCR engine at all? Swap in the
+    # pixel_change block below.
     trigger:
       type: ocr_match
       pattern: "(?i)print complete"

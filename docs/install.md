@@ -128,13 +128,13 @@ To start it at boot on Windows, add a task in Task Scheduler that runs `watchgla
 | Use `rtsp://`, `v4l2:`, `dshow:` or `ffmpeg:` sources | ffmpeg: `sudo apt install ffmpeg`, `brew install ffmpeg`, or `winget install Gyan.FFmpeg` |
 | Use `http(s)://` snapshot and MJPEG sources | nothing |
 
-watchglass looks for tesseract on PATH first. The Windows installer puts it in `C:\Program Files\Tesseract-OCR` without adding it to PATH, so watchglass also looks in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%\Programs` (each `\Tesseract-OCR\tesseract.exe`), and on macOS in `/opt/homebrew/bin` and `/usr/local/bin`. Anywhere else, pass `-tesseract /path/to/tesseract`. Restart watchglass after installing an engine; it looks once, at start-up, and logs what it found in one line:
+watchglass looks for tesseract on PATH first. The Windows installer puts it in `C:\Program Files\Tesseract-OCR` without adding it to PATH, so watchglass also looks in `%ProgramFiles%`, `%ProgramFiles(x86)%` and `%LOCALAPPDATA%\Programs` (each `\Tesseract-OCR\tesseract.exe`), and on macOS in `/opt/homebrew/bin` and `/usr/local/bin`. Anywhere else, pass `-tesseract /path/to/tesseract`. Restart watchglass after installing an engine. It looks when it starts and logs what it found in one line:
 
 ```text
 engines: tesseract=C:\Program Files\Tesseract-OCR\tesseract.exe, sevenseg=built-in, rapidocr=not installed
 ```
 
-For rapidocr, watchglass tries `python3` and then `python`, and keeps the first that can import `rapidocr` and `onnxruntime`. `-python /path/to/venv/bin/python` picks one. Each read starts Python and loads the models (about 4 s on a desktop PC, up to 6, more on a Pi), so give rapidocr watches an interval of 10 s or more.
+For rapidocr, watchglass tries `python3` and then `python`, and keeps the first that can import `rapidocr` and `onnxruntime`. `-python /path/to/venv/bin/python` picks one. Each read starts Python and loads the models (about 4 s on a desktop PC, up to 6, more on a Pi), so give rapidocr watches an interval of 10 s or more. If Python takes more than 15 s to answer when watchglass starts, the line says rapidocr "didn't answer within 15s, checking again in the background". Its watches wait for that second check, which gets up to 2 minutes, and start if rapidocr answers. If it doesn't answer then either, they stay stopped until watchglass restarts.
 
 ## Run it as a service (systemd)
 
