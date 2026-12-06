@@ -15,7 +15,7 @@ You have a device whose only output is its screen: a boiler, a heat pump, a 3D p
 docker run --rm --pull always -p 127.0.0.1:8080:8080 -e WATCHGLASS_DEMO=1 ghcr.io/darrenhuai/watchglass
 ```
 
-Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it starts in a second or two (offline, drop `--pull always`). Three demo watches fire about 25 seconds in and a fourth counts a meter's kWh; this clip sets up such a counter:
+Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it starts in a few seconds (offline, drop `--pull always`). Three demo watches fire about 25 seconds in and a fourth counts a meter's kWh; this clip sets up such a counter:
 
 <img src="docs/demo.gif" width="640" alt="Setting up a meter in the watchglass web UI: a new watch on the built-in meter camera, the Meter or logger preset, a box drawn over the six amber digits, Test this region reading 04833.2 with every digit at 100%, Unit kWh, Device class energy (which makes it a counter), Max rise 1, Save, and the Live panel saying Counter 4833.5 kWh published">
 

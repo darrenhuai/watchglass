@@ -44,7 +44,9 @@ The `source` for a watch, by brand. Replace everything in `<ANGLE BRACKETS>`. If
 | Linux (X11) | `ffmpeg:-f x11grab -i :0.0` | from [ffmpeg docs](https://ffmpeg.org/ffmpeg-devices.html#x11grab) |
 | macOS | `ffmpeg:-f avfoundation -i 1` | from [ffmpeg docs](https://ffmpeg.org/ffmpeg-devices.html#avfoundation) |
 
-All of these need ffmpeg and the desktop of a logged-in user. On a multi-monitor Windows machine, `desktop` is every screen side by side; draw the box on the one you want. macOS needs Screen Recording permission for the app that starts watchglass, and `1` is the screen's device number (`ffmpeg -f avfoundation -list_devices true -i ""` lists them). Wayland desktops don't allow x11grab. `ffmpeg:` splits its arguments on spaces, so window titles with spaces in them can't be used; capture the part of the screen the window sits on instead. A watch on a screen grab wants `check_moves: false`: what is around the box on a screen scrolls and changes, and watchglass would take that for the camera moving ([when the camera or the screen moves](../configuration.md#when-the-camera-or-the-screen-moves)).
+All of these need ffmpeg and the desktop of a logged-in user. On a multi-monitor Windows machine, `desktop` is every screen side by side; draw the box on the one you want. macOS needs Screen Recording permission for the app that starts watchglass, and `1` is the screen's device number (`ffmpeg -f avfoundation -list_devices true -i ""` lists them). Wayland desktops don't allow x11grab. `ffmpeg:` splits its arguments on spaces, so window titles with spaces in them can't be used; capture the part of the screen the window sits on instead.
+
+A watch on a screen grab wants `check_moves: false`: what is around the box on a screen scrolls and changes, and watchglass would take that for the camera moving ([when the camera or the screen moves](../configuration.md#when-the-camera-or-the-screen-moves)).
 
 ## A snapshot URL that isn't in this list
 
