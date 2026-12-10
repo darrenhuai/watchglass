@@ -48,16 +48,28 @@ type Supervisor struct {
 	OnEvent func(watch string, ev trigger.Event, png []byte)
 	// OnHealth, when set, receives every stream health transition.
 	OnHealth func(watch string, hev health.Event)
+	// OnReport, when set, receives each watch's Report when it changes
+	// (report.go). Read at Start time.
+	OnReport func(watch string, rp runner.Report)
+	// OnStart, when set, hears how each start of a watch went: failed is
+	// nil when the watch is about to run, before any other hook hears of
+	// the new run. It is called under the supervisor's lock, so it must
+	// not block or call back (startfail.go).
+	OnStart func(watch string, failed *StartFailure)
 	// Drift holds each watch's position check (internal/drift) for the
 	// web UI; nil turns the checks off. Read at Start time.
 	Drift *drift.Board
 
 	mu      sync.Mutex
 	running map[string]*handle
+	failed  map[string]StartFailure // watches whose last start failed
 	store   *history.Store
 	reg     *state.Registry
 	engines ocr.Engines
-	logf    func(string, ...any)
+	// rapidWhy is why rapidocr can't be used yet while it is checked
+	// again, or nil (SetRapidOCR).
+	rapidWhy error
+	logf     func(string, ...any)
 	// sendGrace is StopAll's wait for alerts still being sent; tests
 	// shorten it.
 	sendGrace time.Duration
@@ -75,6 +87,7 @@ func New(store *history.Store, reg *state.Registry, engines ocr.Engines, logf fu
 		NewSource: source.For,
 		Drift:     drift.NewBoard(),
 		running:   map[string]*handle{},
+		failed:    map[string]StartFailure{},
 		store:     store,
 		reg:       reg,
 		engines:   engines,
@@ -84,19 +97,30 @@ func New(store *history.Store, reg *state.Registry, engines ocr.Engines, logf fu
 }
 
 // Start launches one watch's poll loop. It errors if the watch is already
-// running or its configuration cannot build a runner.
+// running or its configuration cannot build a runner; the second is kept
+// as the reason it isn't running (StartFailure) and told to OnStart.
 func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.running[w.Name]; ok {
 		return fmt.Errorf("watch %q already running", w.Name)
 	}
+	err := s.start(ctx, w)
+	if err != nil {
+		s.noteStart(w.Name, err)
+	}
+	return err
+}
+
+// start is Start for a watch that isn't running, under s.mu.
+func (s *Supervisor) start(ctx context.Context, w config.Watch) error {
 	// A watch that isn't running has nothing in flight. Stop clears its
 	// "sending" mark too; this covers a first Start after a boot or a
 	// Start that failed before the watch ever ran.
 	s.reg.ClearSending(w.Name)
-	// Nor has it crashed on a frame yet (OnCrash below).
+	// Nor has it crashed on a frame yet (OnCrash below), or polled slowly.
 	s.reg.ClearCrash(w.Name)
+	s.reg.SetSlow(w.Name, "")
 	var notifier notify.Notifier
 	if len(w.Notify) > 0 {
 		n, err := notify.NewShoutrrr(w.Notify)
@@ -114,7 +138,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	// the engine the watch names — tesseract unless it says sevenseg.
 	var engine ocr.Engine
 	if w.Trigger.Type != "pixel_change" {
-		engine, err = s.engines.ForWatch(w.Engine, w.Letters)
+		engine, err = s.engineFor(w.Engine, w.Letters)
 		if err != nil {
 			return fmt.Errorf("watch %q %w", w.Name, err)
 		}
@@ -153,7 +177,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 		}
 		// at is also the TS of this reading's alert (runner.Delivery), which
 		// is how the Live panel ties "sent" / "not delivered" to its fire.
-		s.reg.Add(name, state.Sample{TS: at, Reading: ev.Reading, Fired: ev.Fired, PNG: buf.Bytes(), Pending: ev.Pending, Need: ev.Need, CooldownEnds: ev.CooldownEnds, Unsure: ev.Unsure})
+		s.reg.Add(name, state.Sample{TS: at, Reading: ev.Reading, Fired: ev.Fired, PNG: buf.Bytes(), Pending: ev.Pending, Need: ev.Need, CooldownEnds: ev.CooldownEnds, Unsure: ev.Unsure, Points: ev.Points})
 		// Reuse the same encoding for the hook; buf.Bytes() is read-only from
 		// here on, matching the registry's PNG read-only convention.
 		if onEvent != nil {
@@ -161,6 +185,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 		}
 	}
 	gateClosedHook(name, r, onEvent)
+	reportHook(name, r, s.OnReport)
 	// Always mirror health transitions into the registry (must_fix 1/4: the
 	// web UI derives its running/error/stopped display and the Live panel's
 	// staleness badge from this), regardless of whether an onHealth hook is
@@ -224,6 +249,9 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 		s.reg.SetCrash(name, state.Crash{Message: ce.Error(), Since: ce.First})
 	}
 	r.OnCrashEnd = func() { s.reg.ClearCrash(name) }
+	// Polls that take longer than the interval (runner slow.go): the page
+	// says so until they fit again.
+	r.OnSlow = func(msg string) { s.reg.SetSlow(name, msg) }
 	// Delivery reports come from the runner's sender goroutine, which may
 	// still be finishing an alert after Stop. Only the watch's current run
 	// reports: a straggler from before a Save & restart (possibly about
@@ -247,6 +275,7 @@ func (s *Supervisor) Start(ctx context.Context, w config.Watch) error {
 	wctx, cancel := context.WithCancel(ctx)
 	h.cancel = cancel
 	s.running[name] = h
+	s.noteStart(name, nil)
 	go func() {
 		r.Run(wctx)
 		// Self-remove so Running() reflects reality even when the parent
@@ -286,6 +315,8 @@ func (s *Supervisor) Stop(name string) {
 	}
 	h.cancel()
 	<-h.done
+	// Its last poll may have said it was slow on the way out.
+	s.reg.SetSlow(name, "")
 }
 
 func (s *Supervisor) Restart(ctx context.Context, w config.Watch) error {
@@ -298,8 +329,9 @@ func (s *Supervisor) Restart(ctx context.Context, w config.Watch) error {
 // main calls it at start-up and after every config change the web UI makes,
 // so a watch created later under an old name never inherits what its
 // namesake knew. It is one small DELETE; without a history store it does
-// nothing.
+// nothing more than forget why a watch that is gone didn't start.
 func (s *Supervisor) ForgetExcept(watches []config.Watch) {
+	s.forgetFailures(watches)
 	if s.store == nil {
 		return
 	}

@@ -13,10 +13,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/notify"
 	"github.com/darrenhuai/watchglass/internal/ocr"
 	"github.com/darrenhuai/watchglass/internal/runner"
 	"github.com/darrenhuai/watchglass/internal/source"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 )
 
 // Error text for people. The Go error chains watchglass produces are exact
@@ -28,8 +30,11 @@ import (
 // changes what is logged or what notifications carry.
 
 var (
-	errURLRe    = regexp.MustCompile(`(?i)\b(?:https?|rtsps?)://[^\s"'<>]+`)
-	errStatusRe = regexp.MustCompile(`\bstatus (\d{3})\b`)
+	errURLRe = regexp.MustCompile(`(?i)\b(?:https?|rtsps?)://[^\s"'<>]+`)
+	// The http source's "snapshot <url>: status 404". Not ffmpeg's "exit
+	// status 254": on Linux, macOS and in Docker ffmpeg exits with its
+	// error code mod 256, nearly always three digits.
+	errStatusRe = regexp.MustCompile(`(?:^|: )status (\d{3})\b`)
 	// ffmpeg prefixes its log lines with the emitting context's address,
 	// e.g. "[tcp @ 000001a887cf3200] ", which is noise to a reader.
 	ffmpegCtxRe  = regexp.MustCompile(`\[[^\]@\s]+ @ (?:0x)?[0-9A-Fa-f]+\]\s*`)
@@ -86,9 +91,18 @@ func summarizeErr(msg string) string {
 	switch {
 	case strings.Contains(low, "refused"), strings.Contains(low, "no connection could be made"):
 		return by("Connection refused by HOST", "Connection refused")
+	case strings.Contains(low, "error number -138 occurred"):
+		// ffmpeg on Windows can't connect: a refused port and a host
+		// that doesn't answer both end this way, after 5 s.
+		return by("Couldn't connect to HOST: refused, or no answer", "Couldn't connect: refused, or no answer")
 	case strings.Contains(low, "no such host"), strings.Contains(low, "name or service not known"),
 		strings.Contains(low, "name resolution"):
 		return by("Host HOST not found", "Host not found")
+	case undecodable(msg):
+		if m := frameLimitRe.FindStringSubmatch(msg); m != nil {
+			return by("HOST sent video ffmpeg couldn't decode within "+m[1], "The camera sent video ffmpeg couldn't decode within "+m[1])
+		}
+		return by("HOST sent video ffmpeg couldn't decode in time", "The camera sent video ffmpeg couldn't decode in time")
 	case strings.Contains(low, "i/o timeout"), strings.Contains(low, "deadline exceeded"),
 		strings.Contains(low, "client.timeout"), strings.Contains(low, "timed out"), strings.Contains(low, "timeout"):
 		return by("Timed out reaching HOST", "Timed out")
@@ -108,7 +122,9 @@ func summarizeErr(msg string) string {
 		return by("HOST answered HTTP "+m[1], "Camera answered HTTP "+m[1])
 	}
 	switch {
-	case strings.Contains(low, "ffmpeg") && (strings.Contains(low, "executable file not found") ||
+	// An ffmpeg that exited ran: its "No such file or directory" is about
+	// what it was asked to open, such as a /dev/video0 that isn't there.
+	case strings.Contains(low, "ffmpeg") && !strings.Contains(low, "exit status") && (strings.Contains(low, "executable file not found") ||
 		strings.Contains(low, "no such file or directory") && !strings.Contains(low, "://")):
 		return "ffmpeg isn't installed"
 	case strings.Contains(low, "decode") || strings.Contains(low, "image header") || strings.Contains(low, "unknown format"):
@@ -121,6 +137,24 @@ func summarizeErr(msg string) string {
 	return upperFirst(clip(firstLine(innermost(msg))))
 }
 
+var (
+	// decoderRe is ffmpeg's decoder complaining about the video it got: no
+	// keyframe yet, or the stream settings (SPS, PPS) missing or wrong.
+	decoderRe = regexp.MustCompile(`(?i)no frame!|non-existing [sp]ps|pps_?id \d+ out of range|pps id out of range|could not find ref|error constructing the frame`)
+	// frameLimitRe is the time a frame had, in the ffmpeg source's
+	// "no frame from URL in 20s: context deadline exceeded".
+	frameLimitRe = regexp.MustCompile(` in (\d[\dhms.]*): context deadline exceeded`)
+)
+
+// undecodable is a grab that ran out of time while ffmpeg was getting
+// video it couldn't decode: the camera answered, so "Timed out reaching"
+// would send people to check the network. internal/source keeps what
+// ffmpeg printed in brackets after the deadline.
+func undecodable(msg string) bool {
+	i := strings.Index(msg, "context deadline exceeded (")
+	return i >= 0 && decoderRe.MatchString(msg[i:])
+}
+
 // errHint is a second sentence for an error whose summary alone would send
 // people the wrong way, or "" when there is nothing to add. Three cases: an
 // HTTPS camera whose certificate didn't verify (the fix is the watch's
@@ -130,6 +164,9 @@ func summarizeErr(msg string) string {
 // the container or VM watchglass runs in, not the computer the camera (or
 // the demo's fakecam.py) is on, and "Connection refused" says nothing
 // about that. WATCHGLASS_IN_CONTAINER (set by the image) makes it certain.
+// And a USB camera ffmpeg wasn't allowed to open (v4l2DeniedHint) or
+// couldn't find (v4l2MissingHint), and a Windows camera (dshow:) by a name
+// ffmpeg couldn't find.
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
@@ -153,16 +190,79 @@ func errHint(msg string) string {
 		return "Put the camera's user and password in the source URL: " + scheme + "://user:password@camera/…"
 	}
 	low := strings.ToLower(msg)
+	if strings.Contains(low, "video4linux2") && strings.Contains(low, "permission denied") {
+		return v4l2DeniedHint(msg)
+	}
+	if strings.Contains(low, "video4linux2") && strings.Contains(low, "no such file or directory") {
+		return v4l2MissingHint(msg)
+	}
+	if m := dshowMissingRe.FindStringSubmatch(msg); m != nil {
+		return "There is no camera called " + m[1] + " on this computer. ffmpeg -list_devices true -f dshow -i dummy lists the names it has."
+	}
 	if !strings.Contains(low, "refused") && !strings.Contains(low, "no connection could be made") {
 		return ""
 	}
 	if !loopbackHost(errHost(msg)) {
 		return ""
 	}
-	if v := strings.ToLower(strings.TrimSpace(os.Getenv("WATCHGLASS_IN_CONTAINER"))); v == "1" || v == "true" || v == "yes" || v == "on" {
+	if inContainer() {
 		return "watchglass runs in a container here, and 127.0.0.1 is the container itself. Use the camera host's LAN IP, or host.docker.internal for a camera on the Docker host."
 	}
 	return "If watchglass runs in Docker or WSL, 127.0.0.1 is that container, not your computer. Use the host's LAN IP or host.docker.internal."
+}
+
+// v4l2DeniedHint is errHint's advice for a USB camera (a v4l2: source)
+// that ffmpeg wasn't allowed to open: the device belongs to the video
+// group. The Home Assistant add-on (SUPERVISOR_TOKEN) maps no video devices,
+// so neither hint would help there, and it says nothing. In a container the
+// same words come back after --group-add video when the host's video group
+// has another number than the image's (44; Fedora and RHEL use 39), so the
+// hint says the next step too, as docs/install.md does.
+func v4l2DeniedHint(msg string) string {
+	if os.Getenv("SUPERVISOR_TOKEN") != "" {
+		return ""
+	}
+	if inContainer() {
+		return "Give the container the video group: --group-add video for docker run, or group_add: [video] in Compose. If you already did, the host's video group has another number: put the number that stat -c %g " + v4l2Device(msg) + " prints in place of video."
+	}
+	return "Add the user watchglass runs as to the video group (sudo usermod -aG video <user>). It takes effect when that user logs in again or the service restarts."
+}
+
+// v4l2DeviceRe finds the device ffmpeg's v4l2 input couldn't open.
+var v4l2DeviceRe = regexp.MustCompile(`Cannot open video device (/[^\s:]+)`)
+
+// v4l2Device is the device msg names, or /dev/video0 when it names none.
+func v4l2Device(msg string) string {
+	if m := v4l2DeviceRe.FindStringSubmatch(msg); m != nil {
+		return m[1]
+	}
+	return "/dev/video0"
+}
+
+// dshowMissingRe finds the name of a Windows camera (a dshow: source) that
+// ffmpeg didn't find. Its own summary is only "I/O error".
+var dshowMissingRe = regexp.MustCompile(`Could not find video device with name \[([^\]\n]+)\]`)
+
+// v4l2MissingHint is errHint's advice for a USB camera (a v4l2: source)
+// whose device isn't there. In a container that is nearly always a
+// container started without the device; outside one, a wrong path or a
+// camera that isn't plugged in. The add-on maps no video devices, so it
+// says nothing there.
+func v4l2MissingHint(msg string) string {
+	if os.Getenv("SUPERVISOR_TOKEN") != "" {
+		return ""
+	}
+	dev := v4l2Device(msg)
+	if inContainer() {
+		return "Pass the camera into the container: --device " + dev + " for docker run, or devices: [\"" + dev + ":" + dev + "\"] in Compose."
+	}
+	return "There is no " + dev + " on this computer. Check the path and that the camera is plugged in: ls /dev/video* lists the ones it has."
+}
+
+// inContainer reports WATCHGLASS_IN_CONTAINER, which the image sets.
+func inContainer() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("WATCHGLASS_IN_CONTAINER")))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
 // testGrabText is the summary line /test answers with when its grab
@@ -339,14 +439,17 @@ func upperFirst(s string) string {
 	return string(unicode.ToUpper(r)) + s[n:]
 }
 
-// lowerFirst lowercases a leading capital unless the word looks like an
-// acronym or a name ("HTTP", "RTSP", "Error" stays readable either way).
+// lowerFirst lowercases a leading capital that starts an ordinary word
+// ("Error" reads "error", "A device" reads "a device"). A capital followed
+// by anything else is left alone: an acronym or a name ("HTTP", "RTSP",
+// "I/O", "A1"), and "I".
 func lowerFirst(s string) string {
 	r, n := utf8.DecodeRuneInString(s)
 	if n == 0 || !unicode.IsUpper(r) {
 		return s
 	}
-	if r2, _ := utf8.DecodeRuneInString(s[n:]); unicode.IsUpper(r2) {
+	r2, _ := utf8.DecodeRuneInString(s[n:])
+	if !unicode.IsLower(r2) && (r2 != ' ' || r == 'I') {
 		return s
 	}
 	return string(unicode.ToLower(r)) + s[n:]
@@ -384,7 +487,7 @@ var configFieldErrors = []struct {
 	{"notify: empty URL", "notify", "Remove the empty notify line."},
 	{"source is required", "source", "Enter the camera's source URL."},
 	{"source has no arguments", "source", "An ffmpeg: source needs its input arguments after the colon, for example ffmpeg:-i rtsp://cam/stream."},
-	{"expected demo:printer or demo:sevenseg", "source", "A demo source is demo:printer or demo:sevenseg."},
+	{"expected " + demo.Names(), "source", "A demo source is " + demo.Names() + "."},
 	{"has nothing after", "source", "The source needs an address after the scheme, for example http://camera/snapshot.jpg or rtsp://camera/stream."},
 	{"name is required", "name", "Enter a name for the watch."},
 	{"leading or trailing whitespace", "name", "The name can't start or end with a space."},
@@ -494,13 +597,48 @@ func friendlyConfigError(err error) fieldError {
 	return fieldError{"", upperFirst(bare)}
 }
 
-// friendlyStartError is the reason a saved watch didn't start, without the
-// "watch "name":" prefix and shoutrrr's URL-list wrapper.
+// quotedInputRe finds the source or the camera header quoted in a source
+// error: either can hold a password, and neither helps say what is wrong.
+var quotedInputRe = regexp.MustCompile(`\b(source|header) "(?:[^"\\]|\\.)*"`)
+
+// StartReason is why a watch's start failed, as Home Assistant's Problem
+// says it after "not running: ": the reason the pages give
+// (friendlyStartError), worded to follow on.
+func StartReason(err error) string {
+	return strings.TrimSuffix(lowerFirst(friendlyStartError(err)), ".")
+}
+
+// friendlyStartError is the reason a watch didn't start, without the
+// "watch "name":" prefix and shoutrrr's URL-list wrapper. It goes on the
+// pages and to Home Assistant, so it never holds a password or token:
+// notify.NewShoutrrr names a line by its host only, and what is quoted
+// from a source or header is left out.
 func friendlyStartError(err error) string {
 	msg := watchPrefix.ReplaceAllString(strings.TrimSpace(err.Error()), "")
+	gate := strings.HasPrefix(msg, "gate: ")
 	switch {
+	case gate && errors.Is(err, ocr.ErrNoTesseract):
+		return "The gate is read with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Gate engine."
+	case gate && errors.Is(err, ocr.ErrNoRapidOCR):
+		return "The gate is read with rapidocr, and no Python with the rapidocr package was found. Run pip install rapidocr onnxruntime and restart watchglass, or switch Gate engine."
+	case errors.Is(err, supervisor.ErrRapidOCRChecking):
+		return rapidWho(gate) + ", and rapidocr didn't answer in time when watchglass started. watchglass is checking again and starts the watch if it answers."
+	case errors.Is(err, supervisor.ErrRapidOCRSlow):
+		return rapidWho(gate) + ", and rapidocr didn't answer in time, at start-up or when watchglass checked again. Check that python -c \"import rapidocr, onnxruntime\" works, then restart watchglass."
 	case errors.Is(err, ocr.ErrNoTesseract):
-		return "This trigger type reads text with tesseract, and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to sevenseg or rapidocr."
+		// The supervisor says whether the watch names tesseract and
+		// whether rapidocr is there to switch to (supervisor.NoTesseract).
+		who, others := "This trigger type reads text with tesseract", "sevenseg or rapidocr"
+		var nt *supervisor.NoTesseract
+		if errors.As(err, &nt) {
+			if nt.Named {
+				who = "This watch reads with tesseract"
+			}
+			if !nt.RapidOCR {
+				others = "sevenseg"
+			}
+		}
+		return who + ", and tesseract isn't installed. Install it (" + ocr.TesseractInstall() + ") and restart watchglass, or switch Engine to " + others + "."
 	case errors.Is(err, ocr.ErrNoRapidOCR):
 		return "This watch reads with rapidocr, and no Python with the rapidocr package was found. Run pip install rapidocr onnxruntime and restart watchglass, or switch Engine."
 	case strings.HasPrefix(msg, "notify: "):
@@ -510,9 +648,32 @@ func friendlyStartError(err error) string {
 		}
 		return "A notify URL can't be used: " + innermost(notifyWrapRe.ReplaceAllString(strings.TrimPrefix(msg, "notify: "), "")) + "."
 	case strings.HasPrefix(msg, "source: "):
-		return "The source can't be used: " + strings.TrimSuffix(innermost(strings.TrimPrefix(msg, "source: ")), ".") + "."
+		why := watchPrefix.ReplaceAllString(strings.TrimPrefix(msg, "source: "), "")
+		why = source.RedactText(quotedInputRe.ReplaceAllString(why, "$1"))
+		return "The source can't be used: " + strings.TrimSuffix(why, ".") + "."
 	}
-	return upperFirst(msg)
+	return upperFirst(source.RedactText(msg))
+}
+
+// rapidWho is what reads with rapidocr: the gate or the watch.
+func rapidWho(gate bool) string {
+	if gate {
+		return "The gate is read with rapidocr"
+	}
+	return "This watch reads with rapidocr"
+}
+
+// notRestarted words the page a save or a moved box shows when the watch
+// didn't start again: how the title ends ("Saved, but the watch ...") and
+// how the first sentence ends ("..., but NAME ..."). Mostly the watch
+// stays stopped until the next save. One that waits for rapidocr's second
+// check starts by itself when rapidocr answers (Server.RetryFailed), so
+// the page says it isn't running yet and leaves the rest to the reason.
+func notRestarted(name string, err error) (title, stays string) {
+	if errors.Is(err, supervisor.ErrRapidOCRChecking) {
+		return "waits for rapidocr", name + " isn't running yet."
+	}
+	return "didn't restart", name + " is stopped until you fix this and save again."
 }
 
 func joinOr(items []string) string {
@@ -621,6 +782,10 @@ func deliveryCause(msg, label string) string {
 	scheme, _, _ := strings.Cut(label, "://")
 	scheme, _, _ = strings.Cut(scheme, "+")
 	switch {
+	case strings.Contains(low, "proxyconnect"):
+		// Go's error when the proxy (HTTPS_PROXY, HTTP_PROXY) couldn't be
+		// reached: the advice is about the proxy, not the service's port.
+		return "couldn't be reached through the proxy set in HTTPS_PROXY or HTTP_PROXY (" + notify.ShortCause(msg) + "). Check that the proxy is running."
 	case strings.Contains(low, "gave http response to https client"),
 		strings.Contains(low, "first record does not look like a tls handshake"):
 		if alt := deliverySchemes[scheme]; alt != "" {

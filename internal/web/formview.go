@@ -67,7 +67,7 @@ func preprocessSummary(p config.Preprocess) string {
 }
 
 // triggerLabels are the short human readings of each trigger type, shown
-// beside its id in the Type select ("ocr_match — text matches pattern")
+// beside its id in the Type select ("ocr_match: text matches pattern")
 // and as the title of the index pill. The ids stay: they are what
 // config.yaml takes.
 var triggerLabels = map[string]string{
@@ -185,6 +185,24 @@ var patternHelps = map[string]string{
 	"value":     "Leave it empty to use the first number read.",
 }
 
+// patternPlaceholders are the examples in an empty Pattern box (app.js
+// PATTERN_PLACEHOLDER holds the same): a text pattern for ocr_match, a
+// number's pattern with a capture group for numeric and value.
+var patternPlaceholders = map[string]string{
+	"ocr_match": "e.g. (?i)print complete",
+	"numeric":   `e.g. FLOW\s*([0-9.]+)`,
+	"value":     `e.g. FLOW\s*([0-9.]+)`,
+}
+
+// patternPlaceholder is the Pattern box's example for trigger type t,
+// the text one for a type whose Pattern row is hidden.
+func patternPlaceholder(t string) string {
+	if p, ok := patternPlaceholders[t]; ok {
+		return p
+	}
+	return patternPlaceholders["ocr_match"]
+}
+
 // patternHelp is patternHelps[t] as markup: the text escaped, each
 // `quoted` stretch in a <span class="mono">.
 func patternHelp(t string) template.HTML {
@@ -208,6 +226,19 @@ func isFresh(w config.Watch) bool {
 	return w.Engine == "" && w.Preprocess == (config.Preprocess{}) &&
 		t.Type == "pixel_change" && t.Threshold == 25 && time.Duration(t.Cooldown) == 5*time.Minute &&
 		t.Pattern == "" && t.Op == "" && (t.Confirm == 0 || t.Confirm == 3)
+}
+
+// notSetUp reports whether a watch is still what Create made: the Create
+// trigger (isFresh) on the whole frame, with no gate and no notify URL.
+// Only for a watch Create made in this run and nobody has saved since
+// (Server.isNew) does that mean it isn't set up: such a watch compares
+// the whole picture for any change, so its "fires" and "% changed"
+// readings say nothing yet. The Live panel says it isn't set up, and the
+// first save, if it gives the watch another trigger type, drops those
+// readings (web.go save). The same config saved by the user, or written
+// by hand, is a watch set up that way.
+func notSetUp(w config.Watch) bool {
+	return isFresh(w) && w.Region == wholeFrame && w.Gate == nil && len(w.Notify) == 0
 }
 
 // redactSource is a watch's source for the page, with any password masked

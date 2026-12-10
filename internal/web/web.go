@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/hass"
 	"github.com/darrenhuai/watchglass/internal/imgproc"
 	"github.com/darrenhuai/watchglass/internal/notify"
 	"github.com/darrenhuai/watchglass/internal/ocr"
@@ -110,17 +111,61 @@ type Server struct {
 	sup     *supervisor.Supervisor
 	reg     *state.Registry
 	engines ocr.Engines
-	tmpl    *template.Template
-	logf    func(string, ...any)
+	// enginesMu guards engines against SetRapidOCR, which main calls once
+	// a second check for rapidocr ends.
+	enginesMu sync.RWMutex
+	tmpl      *template.Template
+	logf      func(string, ...any)
 	// frames caps the decoded frames the snapshot and Test routes hold at
 	// once (frameslot.go).
 	frames chan struct{}
-	// valueOf and acceptOf stand in for the supervisor's Value and
-	// AcceptLower in tests (meter.go); nil uses the supervisor's.
-	valueOf  func(name string) (runner.ValueStatus, bool)
-	acceptOf func(name string, v float64) error
+	// valueOf, acceptOf and acceptRiseOf stand in for the supervisor's
+	// Value, AcceptLower and AcceptRise in tests (meter.go); nil uses the
+	// supervisor's.
+	valueOf      func(name string) (runner.ValueStatus, bool)
+	acceptOf     func(name string, v float64) error
+	acceptRiseOf func(name string, v float64) error
 	// gateOf stands in for the supervisor's Gate in tests (gate.go).
 	gateOf func(name string) (runner.GateStatus, bool)
+	// reportOf stands in for the supervisor's Report in tests (stale.go).
+	reportOf func(name string) (runner.Report, bool)
+
+	// created holds the watches Create made in this run that haven't been
+	// saved since (createdMu guards it). Only such a watch can be "not set
+	// up yet" (isNew): a watch the user saved as a whole-frame
+	// pixel_change, or wrote that way in config.yaml, is set up as it is.
+	createdMu sync.Mutex
+	created   map[string]bool
+}
+
+// markCreated notes that Create just made watch name.
+func (s *Server) markCreated(name string) {
+	s.createdMu.Lock()
+	defer s.createdMu.Unlock()
+	if s.created == nil {
+		s.created = map[string]bool{}
+	}
+	s.created[name] = true
+}
+
+// takeCreated reports whether Create made watch name and it hasn't been
+// saved since, and forgets it: a save or a delete ends that.
+func (s *Server) takeCreated(name string) bool {
+	s.createdMu.Lock()
+	defer s.createdMu.Unlock()
+	was := s.created[name]
+	delete(s.created, name)
+	return was
+}
+
+// isNew reports whether w is a watch Create made that is still as Create
+// made it: never saved since, and not changed by hand in config.yaml
+// either (notSetUp).
+func (s *Server) isNew(w config.Watch) bool {
+	s.createdMu.Lock()
+	created := s.created[w.Name]
+	s.createdMu.Unlock()
+	return created && notSetUp(w)
 }
 
 func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *state.Registry, engines ocr.Engines, logf func(string, ...any)) (*Server, error) {
@@ -161,9 +206,10 @@ func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *st
 		"shortErr":         summarizeErr,
 		"errHint":          errHint,
 		"reading":          viewReading,
-		"readingFor":       viewReadingFor,
+		"readingFor":       viewSampleReading,
 		"matchedNote":      func() string { return matchedNote },
 		"skippedNote":      func() string { return skippedNote },
+		"pointSkippedNote": func() string { return pointSkippedNote },
 		"blankSkippedNote": func() string { return blankSkippedNote },
 		"letterNote":       func() string { return letterSkippedNote },
 		"pct":              confidencePct,
@@ -176,6 +222,7 @@ func New(cfgPath string, cfg *config.Config, sup *supervisor.Supervisor, reg *st
 		"trigLabel":        triggerLabel,
 		"confirmHelp":      confirmHelp,
 		"patternHelp":      patternHelp,
+		"patternHolder":    patternPlaceholder,
 		"redact":           redactSource,
 		"deviceClasses":    func() []string { return config.DeviceClasses },
 		"hasValue":         config.HasValue,
@@ -224,12 +271,13 @@ func (s *Server) Handler() http.Handler {
 	// A value watch's readings out, and a counter's accept (meter.go).
 	mux.HandleFunc("GET /watch/{name}/history.csv", s.historyCSV)
 	mux.HandleFunc("POST /watch/{name}/accept-lower", s.acceptLower)
+	mux.HandleFunc("POST /watch/{name}/accept-rise", s.acceptRise)
 	mux.HandleFunc("POST /watch/{name}/move-box", s.moveBox)
 	mux.HandleFunc("POST /watch/{name}/keep-box", s.keepBox)
 	// cop rejects cross-origin browser POSTs (via Sec-Fetch-Site, falling
 	// back to Origin-vs-Host) to the POST routes above — CSRF protection
 	// for /watch/new, /watch/{name}/test, /test-notify, /save, /delete,
-	// /accept-lower, /move-box and /keep-box
+	// /accept-lower, /accept-rise, /move-box and /keep-box
 	// (a cross-site page must not make watchglass post to URLs of its
 	// choosing any more than it may change the config).
 	// Non-browser clients (curl, scripts) send neither header and are
@@ -346,6 +394,9 @@ type indexRow struct {
 	// Moved is the position warning (drift.go) when the picture around
 	// the box has moved or can't be found: the row marker.
 	Moved *driftMark
+	// Stale says the watch has had no clean reading for stale_after
+	// (stale.go).
+	Stale *staleView
 }
 
 // agoText says how long ago something was, in the same words as app.js's
@@ -376,7 +427,19 @@ func agoText(d time.Duration) string {
 type watchStatus struct {
 	State   string // "running" | "stopped" | "error"
 	Message string // set only for "error": health.Event.Message, or a crash's (state.Crash)
-	Since   time.Time
+	// Reason is set only for "stopped", when the watch's last start
+	// failed: why, as a sentence (friendlyStartError).
+	Reason string
+	Since  time.Time
+}
+
+// Summary is the sentence the page shows for the state: what failed, for
+// "error", or why a "stopped" watch didn't start; "" otherwise.
+func (st watchStatus) Summary() string {
+	if st.State == "stopped" {
+		return st.Reason
+	}
+	return summarizeErr(st.Message)
 }
 
 // isRunning reports whether name is currently running in the supervisor.
@@ -392,13 +455,18 @@ func (s *Server) isRunning(name string) bool {
 // statusFor derives a watch's display status. A watch that isn't running at
 // all (e.g. config.yaml still lists it, but a "Save & restart" failed to
 // actually restart it — must_fix 1 case 1) always reads as "stopped",
-// regardless of any stale health verdict left over from before. A running
+// regardless of any stale health verdict left over from before, with the
+// reason when its last start failed (at boot too). A running
 // watch whose source has been failing reads as "error" (must_fix 1 case 2),
 // and so does one whose last frame crashed the reader (a contained panic,
 // state.Crash) until a poll finishes clean; everything else reads as "running".
 func (s *Server) statusFor(name string, running bool) watchStatus {
 	if !running {
-		return watchStatus{State: "stopped"}
+		st := watchStatus{State: "stopped"}
+		if f, ok := s.sup.StartFailure(name); ok {
+			st.Reason, st.Since = friendlyStartError(f.Err), f.Since
+		}
+		return st
 	}
 	c, crashed := s.reg.GetCrash(name)
 	if h, ok := s.reg.GetHealth(name); ok && h.Down {
@@ -456,6 +524,7 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 			Status: s.statusFor(wc.Name, s.isRunning(wc.Name)),
 			Value:  s.valueFor(wc),
 			Gate:   s.gateFor(wc),
+			Stale:  s.staleFor(wc),
 		}
 		if t, ok := s.reg.LastFired(wc.Name); ok && !(has && latest.Fired) {
 			row.FiredAgo = agoText(now.Sub(t))
@@ -466,7 +535,12 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 		case "retrying":
 			row.AlertsRetrying = dv.Sentence()
 		}
-		row.Moved = s.driftWarning(r, wc.Name)
+		if row.Status.State == "error" {
+			// The error row draws no gate tag to tell the lens for it.
+			row.Moved = s.driftWarning(r, wc.Name)
+		} else {
+			row.Moved = s.listMoved(r, wc, row.Gate, row.Stale)
+		}
 		rows = append(rows, row)
 	}
 	data := indexData{Rows: rows, Form: form, ConfigFile: s.configFile(), Base: s.base(r)}
@@ -479,7 +553,7 @@ func (s *Server) renderIndex(w http.ResponseWriter, r *http.Request, status int,
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	src, err := s.NewSource(wc)
@@ -539,9 +613,19 @@ type liveData struct {
 	// Gate is what a gated watch's gate did on the last poll (gate.go),
 	// nil for a watch without one.
 	Gate *gateView
+	// Stale says the watch has had no clean reading for stale_after
+	// (stale.go), nil otherwise.
+	Stale *staleView
 	// Drift is the position warning and its actions (drift.go), nil
 	// when there is nothing to say.
 	Drift *driftView
+	// Slow says the watch's polls take longer than its interval, as a
+	// sentence (slowText); "" when they fit.
+	Slow string
+	// NotSetUp: Create made the watch and it hasn't been saved since
+	// (isNew), so the readout doesn't call its readings fires and the
+	// panel leaves out the notes about the box and the alerts.
+	NotSetUp bool
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
@@ -557,20 +641,39 @@ func (s *Server) live(w http.ResponseWriter, r *http.Request) {
 		latest = recent[0]
 	}
 	dv := s.deliveryFor(wc, latest, len(recent) > 0)
+	status := s.statusFor(name, s.isRunning(name))
+	// A watch still as Create made it "fires" on any change in the whole
+	// picture: its readings are shown, but not as fires, and with no
+	// steps towards one.
+	fresh := s.isNew(wc)
+	var progress *progressView
+	if fresh {
+		quiet := make([]state.Sample, len(recent))
+		for i, smp := range recent {
+			smp.Fired, smp.Pending, smp.Need = false, 0, 0
+			quiet[i] = smp
+		}
+		recent = quiet
+	} else {
+		progress = confirmProgress(wc.Trigger, latest, viewReadingFor(wc.Trigger, wc.Engine, latest.Reading, latest.Unsure).Skipped)
+	}
 	s.renderCached(w, r, "live.html", liveData{
 		Name:     name,
 		Engine:   wc.Engine,
 		Trigger:  wc.Trigger,
 		Recent:   recent,
 		Tiles:    collapseSamples(recent),
-		Status:   s.statusFor(name, s.isRunning(name)),
+		Status:   status,
 		Delivery: dv,
 		FiredTag: dv.firedTag,
-		Progress: confirmProgress(wc.Trigger, latest, viewReadingFor(wc.Trigger, wc.Engine, latest.Reading, latest.Unsure).Skipped),
+		Progress: progress,
 		Value:    s.valueFor(wc),
 		Base:     s.base(r),
 		Gate:     s.gateFor(wc),
+		Stale:    s.staleFor(wc),
 		Drift:    s.driftFor(r, name),
+		Slow:     s.slowText(name, status),
+		NotSetUp: fresh,
 	})
 }
 
@@ -1038,6 +1141,9 @@ var fieldAnchors = map[string]string{
 // Anchor is "" for an error that belongs to no single field.
 func (e fieldError) Anchor() string { return fieldAnchors[e.Field] }
 
+// wholeFrame is the region Create gives a new watch: all of the picture.
+var wholeFrame = config.Region{X: 0, Y: 0, W: 1, H: 1}
+
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	src := strings.TrimSpace(r.FormValue("source"))
@@ -1053,6 +1159,10 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		form.Errors = append(form.Errors, friendlyConfigError(err))
 	} else if _, taken := s.findWatch(name); taken {
 		form.Errors = append(form.Errors, friendlyConfigError(fmt.Errorf("duplicate watch name %q", name)))
+	} else if owner, slug, clash := s.slugTaken(name); clash {
+		// Home Assistant would never get this watch (hass.SlugClashes). Only
+		// here: a config.yaml that already has such a pair still loads.
+		form.Errors = append(form.Errors, fieldError{"name", fmt.Sprintf("Home Assistant can't tell this name apart from the watch %q: both give the ID %s. %s Pick a name whose ID differs, for example with a Latin word or another number.", owner, slug, haIDRule)})
 	}
 	if src == "" {
 		form.Errors = append(form.Errors, fieldError{"source", "Enter the camera's source URL."})
@@ -1067,7 +1177,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		Name:     name,
 		Source:   src,
 		Interval: config.Duration(5 * time.Second),
-		Region:   config.Region{X: 0, Y: 0, W: 1, H: 1},
+		Region:   wholeFrame,
 		Trigger:  config.Trigger{Type: "pixel_change", Threshold: 25, Cooldown: config.Duration(5 * time.Minute)},
 	}
 	s.applyMu.Lock()
@@ -1108,6 +1218,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	// (the web UI's delete drops them itself). Usually no rows: one index
 	// seek.
 	s.dropReadings(name)
+	s.markCreated(name)
 	startReason := ""
 	if err := s.sup.Start(s.RunCtx, canonical); err != nil {
 		// The watch is already persisted to config.yaml (the redirect below
@@ -1115,7 +1226,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		// pill shows the state, and the flash turns into a warning with the
 		// reason rather than a plain "Created"; log loudly here too so it
 		// doesn't slip by unnoticed in server logs.
-		s.logf("ERROR: create %s: watch saved to config.yaml but failed to start: %v", name, err)
+		s.logf("ERROR: create %s: watch saved to config.yaml but failed to start: %s", name, supervisor.WithoutName(name, err))
 		startReason = friendlyStartError(err)
 		if !strings.HasSuffix(startReason, ".") {
 			startReason += "."
@@ -1159,6 +1270,9 @@ type detailData struct {
 	// MQTT is whether config.yaml has an mqtt: block: the Home Assistant
 	// fieldset (Unit, Device class) says whether HA gets them now.
 	MQTT bool
+	// HASkip is set when Home Assistant doesn't get this watch: a watch
+	// before it in config.yaml has a name that gives the same ID.
+	HASkip *hass.SlugClash
 	// Flash is the confirmation after a save or create redirect.
 	Flash *flash
 	// Form is set when a save was rejected: the page is re-rendered with
@@ -1179,7 +1293,7 @@ type detailData struct {
 func (s *Server) detail(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	data := s.detailFor(r, wc)
@@ -1196,16 +1310,43 @@ func (s *Server) detailFor(r *http.Request, wc config.Watch) detailData {
 		Watch:              wc,
 		SavedInterval:      saved,
 		Status:             s.statusFor(wc.Name, s.isRunning(wc.Name)),
-		TesseractAvailable: s.engines.Tesseract != nil,
-		RapidOCRAvailable:  s.engines.RapidOCR != nil,
+		TesseractAvailable: s.ocrEngines().Tesseract != nil,
+		RapidOCRAvailable:  s.ocrEngines().RapidOCR != nil,
 		TesseractInstall:   ocr.TesseractInstall(),
 		Fresh:              isFresh(wc),
 		ShowTLS:            strings.HasPrefix(wc.Source, "https://") || wc.TLSInsecure,
 		Base:               s.base(r),
 		ConfigFile:         s.configFile(),
 		MQTT:               s.MQTTStatus != nil,
+		HASkip:             s.haSkipFor(wc.Name),
 		HistoryKept:        s.historyKept(),
 	}
+}
+
+// haIDRule says how hass.Slug makes a watch's Home Assistant ID, for the
+// messages about two names that give the same one: an ID like "1" (from
+// Котёл 1 and Бойлер 1) looks arbitrary without it. detail.html's ha-skip
+// note has the same sentence.
+const haIDRule = "Home Assistant's ID for a watch is its name in lower case, keeping only a to z, 0 to 9, _ and -, with one dash in place of anything else between them."
+
+// noWatch answers a page or a form post for a watch that isn't there (a
+// bookmark to a deleted or renamed watch, a Save pressed in the seconds
+// before the Live panel noticed): the error page, with a way back to the
+// list. Status 404.
+func (s *Server) noWatch(w http.ResponseWriter, r *http.Request) {
+	s.renderError(w, r, http.StatusNotFound, errorPageData{
+		Title:     "No watch called " + r.PathValue("name"),
+		Message:   "It may have been deleted or renamed.",
+		BackURL:   "/",
+		BackLabel: "All watches",
+	})
+}
+
+// noWatchText is noWatch for the requests app.js makes itself (the
+// snapshot, Test this region, Send test notification), which show the
+// body as text: the same words, without the page around them.
+func noWatchText(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, "No watch called "+r.PathValue("name")+". It may have been deleted or renamed.", http.StatusNotFound)
 }
 
 // errorPageData feeds error.html, which is only for failures a form can't
@@ -1356,6 +1497,14 @@ type testResult struct {
 	// GateClosed says it read and didn't open, so the frame is a skip.
 	Gate       *gateTest
 	GateClosed bool
+	// SmallDigits is the digits' height in the camera's picture, in
+	// whole px, when the seven-segment decoder read digits too small to
+	// trust (smallDigits); 0 otherwise.
+	SmallDigits int
+	// SmallBox is the box's height in the camera's picture, in whole px,
+	// when the seven-segment decoder read no digit in a box under 18 px
+	// tall (smallBox); 0 otherwise.
+	SmallBox int
 }
 
 // pixelTest is the second half of a pixel_change Test: the region in the
@@ -1464,7 +1613,7 @@ func readingVerdict(trig config.Trigger, engine, reading string, unsure bool) te
 func (s *Server) testRegion(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	// Error bodies here are text/plain (see grabError); app.js renders a
@@ -1592,7 +1741,7 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 	if _, ok := r.Form["engine"]; ok {
 		letters = r.FormValue("letters") == "on"
 	}
-	engine, err := s.engines.ForWatch(engName, letters)
+	engine, err := s.ocrEngines().ForWatch(engName, letters)
 	switch {
 	case errors.Is(err, ocr.ErrNoTesseract):
 		res.Note = "tesseract isn't installed, so this shows the crop only. Install it (" + ocr.TesseractInstall() + ") and restart watchglass to read text, or for a digit display try Engine: sevenseg."
@@ -1606,7 +1755,13 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 		budget := testReadBudget(res.Engine)
 		ctx, cancel := context.WithTimeout(r.Context(), budget)
 		defer cancel()
-		if e, ok := engine.(ocr.DetailedEngine); ok {
+		if e, ok := engine.(ocr.MeasuringEngine); ok {
+			var d ocr.Detail
+			d, err = e.RecognizeDetail(ctx, prepped)
+			res.Text, res.Words = d.Text, d.Words
+			res.SmallDigits = smallDigits(d.DigitHeight, prep)
+			res.SmallBox = smallBox(d.DigitHeight, prepped.Bounds().Dy(), prep)
+		} else if e, ok := engine.(ocr.DetailedEngine); ok {
 			res.Text, res.Words, err = e.RecognizeWords(ctx, prepped)
 		} else {
 			res.Text, err = engine.Recognize(ctx, prepped)
@@ -1619,8 +1774,11 @@ func (s *Server) testCrop(w http.ResponseWriter, r *http.Request, wc config.Watc
 		}
 		res.Read = true
 		unsure := ocr.HasUnsureDigit(res.Text, res.Words)
-		res.Reading = viewReadingFor(trig, res.Engine, res.Text, unsure)
+		res.Reading = viewTestReading(trig, res.Engine, res.Text, res.Words)
 		res.Verdict = verdictFor(trig, res.Engine, res.Text, unsure, trigErrs)
+		if res.Verdict != nil && res.Reading.PointsOnly() {
+			res.Verdict.Detail = pointDetail(res.Verdict.Detail)
+		}
 	}
 	// A gated watch reads its gate from the same frame (gate.go); a closed
 	// gate is a skip whatever the value box says.
@@ -1702,7 +1860,7 @@ type notifyTestData struct {
 func (s *Server) testNotify(w http.ResponseWriter, r *http.Request) {
 	wc, ok := s.findWatch(r.PathValue("name"))
 	if !ok {
-		http.NotFound(w, r)
+		noWatchText(w, r)
 		return
 	}
 	lines := notifyLines(r.FormValue("notify"))
@@ -1890,6 +2048,7 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 			w.HealthAfter = n
 		}
 	}
+	w.StaleAfter = staleFromForm(r, base, trig.Type, fail)
 	if prep, err := parsePreprocess(r, base.Preprocess.Rotate); err != nil {
 		field := "pp_threshold"
 		if strings.HasPrefix(err.Error(), "upscale") {
@@ -1949,8 +2108,12 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 		w.Trigger.Pattern, w.Trigger.Op = "", ""
 	case "ocr_changed":
 		w.Trigger.Pattern, w.Trigger.Op, w.Trigger.Threshold = "", "", 0
-	case "ocr_match", "value":
+	case "ocr_match":
 		w.Trigger.Op, w.Trigger.Threshold = "", 0
+	case "value":
+		// A value watch never fires, so it has no use for a cooldown
+		// either (Create's 5m would otherwise stay in config.yaml).
+		w.Trigger.Op, w.Trigger.Threshold, w.Trigger.Cooldown = "", 0, 0
 	}
 	return w, errs
 }
@@ -1959,7 +2122,7 @@ func parseWatchForm(base config.Watch, r *http.Request) (config.Watch, []fieldEr
 // was submitted, shown back verbatim on a rejected save.
 func watchFormValues(r *http.Request) map[string]string {
 	v := map[string]string{}
-	for _, k := range []string{"tthreshold", "confirm", "cooldown", "interval", "max_interval", "health_after", "max_rise"} {
+	for _, k := range []string{"tthreshold", "confirm", "cooldown", "interval", "max_interval", "health_after", "stale_after", "max_rise"} {
 		v[k] = r.FormValue(k)
 	}
 	return v
@@ -2042,7 +2205,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	base, ok := s.findWatch(name)
 	if !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	// renderError prefixes BasePath itself.
@@ -2103,6 +2266,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		rejected(updated, []fieldError{friendlyConfigError(err)})
 		return
 	}
+	// The save is in config.yaml: whatever the watch was, it is set up
+	// now, even saved unchanged as Create's whole-frame pixel_change.
+	wasNew := s.takeCreated(name) && notSetUp(base)
 	canonical, ok := s.findWatch(name)
 	if !ok {
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
@@ -2123,6 +2289,14 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 	if readsDifferently(base, canonical) {
 		s.reg.DropSamples(name)
 	}
+	// The first save that gives a new watch its own trigger type starts
+	// it fresh: what it read until now was Create's whole-frame
+	// pixel_change ("96.6% changed"), which would otherwise open its
+	// history.csv. A watch saved before, or written by hand, keeps its
+	// readings whatever it was.
+	if wasNew && base.Trigger.Type != canonical.Trigger.Type {
+		s.dropReadings(name)
+	}
 	restartErr := s.sup.Start(s.RunCtx, canonical)
 	// A delivery failure was about the URLs the watch had; new ones haven't
 	// been tried, so "alerts failing" would now be a claim about the wrong
@@ -2140,10 +2314,11 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request) {
 		// even though config.yaml now holds the new config — s.isRunning
 		// will correctly read false and the dashboard/detail page will show
 		// it stopped, not a stale healthy LED. Say so explicitly here too.
-		s.logf("ERROR: save %s: saved, but restart failed: %v — the watch is now stopped", name, err)
+		s.logf("ERROR: save %s: saved, but restart failed: %s; the watch is now stopped", name, supervisor.WithoutName(name, err))
+		didnt, stays := notRestarted(name, err)
 		s.renderError(w, r, http.StatusInternalServerError, errorPageData{
-			Title:     "Saved, but the watch didn't restart",
-			Message:   "The new settings are in " + s.configFile() + ", but " + name + " is stopped until you fix this and save again.",
+			Title:     "Saved, but the watch " + didnt,
+			Message:   "The new settings are in " + s.configFile() + ", but " + stays,
 			Reason:    friendlyStartError(err),
 			Detail:    err.Error(),
 			BackURL:   backURL,
@@ -2211,10 +2386,11 @@ func (s *Server) blockedTrigger(base, updated config.Watch) string {
 	if t == "pixel_change" || (t == base.Trigger.Type && engineName(updated.Engine) == engineName(base.Engine)) {
 		return ""
 	}
-	switch missingEngine(updated.Engine, s.engines.Tesseract != nil, s.engines.RapidOCR != nil) {
+	engines := s.ocrEngines()
+	switch missingEngine(updated.Engine, engines.Tesseract != nil, engines.RapidOCR != nil) {
 	case "tesseract":
 		alt := "sevenseg"
-		if s.engines.RapidOCR != nil {
+		if engines.RapidOCR != nil {
 			alt = "sevenseg or rapidocr"
 		}
 		return t + " reads text with tesseract, and tesseract isn't installed on this box, so saving this would stop the watch. Nothing was saved: switch Engine to " + alt + ", or install tesseract (" + ocr.TesseractInstall() + ") and restart watchglass."
@@ -2224,10 +2400,37 @@ func (s *Server) blockedTrigger(base, updated config.Watch) string {
 	return ""
 }
 
+// ocrEngines is the engines this box has, as watchglass found them.
+func (s *Server) ocrEngines() ocr.Engines {
+	s.enginesMu.RLock()
+	defer s.enginesMu.RUnlock()
+	return s.engines
+}
+
+// RetryFailed starts again each watch whose last start failed for cause
+// (supervisor.RetryFailed), with the settings config.yaml has now: a watch
+// saved while it waited, whose restart failed for the same cause, starts
+// with what was saved, not what it had at start-up. It holds applyMu, so
+// no save, create or delete is half done meanwhile. It returns how many
+// of them now run.
+func (s *Server) RetryFailed(ctx context.Context, cause error) int {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	return s.sup.RetryFailed(ctx, s.Watches(), cause)
+}
+
+// SetRapidOCR hands the pages the rapidocr engine a second check found
+// after start-up, so the form offers it and Test reads with it.
+func (s *Server) SetRapidOCR(e ocr.Engine) {
+	s.enginesMu.Lock()
+	defer s.enginesMu.Unlock()
+	s.engines.RapidOCR = e
+}
+
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if _, ok := s.findWatch(name); !ok {
-		http.NotFound(w, r)
+		s.noWatch(w, r)
 		return
 	}
 	s.applyMu.Lock()
@@ -2264,6 +2467,7 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	s.sup.Stop(name)
 	s.reg.Drop(name)
 	s.sup.Drift.Forget(name)
+	s.takeCreated(name)
 	// The dialog said the reading history is discarded: after Stop (which
 	// waits for the run to end, so nothing records under the name now)
 	// its rows go, or a watch created later under the same name would

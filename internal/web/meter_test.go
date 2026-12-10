@@ -405,7 +405,7 @@ func TestValueWatchForm(t *testing.T) {
 	_, body := get(t, s.Handler(), "/watch/meter")
 	for _, want := range []string{
 		`<option value="value" selected`,
-		`>value — records a number</option>`,
+		`>value: records a number</option>`,
 		`<fieldset id="fs-ha">`,
 		`<fieldset id="fs-meter">`,
 		`id="f-counter" name="counter" data-counter-classes="energy water gas volume" checked disabled`,

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Engine turns an image into text.
@@ -33,7 +35,28 @@ func NewTesseract(bin string) *Tesseract {
 	if bin == "" {
 		bin = "tesseract"
 	}
-	return &Tesseract{Bin: bin, PSM: 7, run: execRun}
+	return &Tesseract{Bin: bin, PSM: 7, run: tesseractRun}
+}
+
+// tesseractRun runs tesseract the way execRun runs any program, with
+// OpenMP held to one thread unless the user set OMP_THREAD_LIMIT. A
+// tesseract built with OpenMP (Debian's, so the container image's and
+// Raspberry Pi OS's) otherwise starts a thread per core for every small
+// crop, and on a busy host those threads spin waiting for each other:
+// one read measured 4 to 6 times the CPU, with the same text. rapidocr
+// keeps execRun as it is.
+func tesseractRun(ctx context.Context, bin string, stdin []byte, args ...string) ([]byte, error) {
+	return execRunEnv(ctx, tesseractEnv(), bin, stdin, args...)
+}
+
+// tesseractEnv is the environment tesseract runs with: this process's,
+// plus OMP_THREAD_LIMIT=1 when it isn't set. nil (this process's as it
+// is) when the user set it.
+func tesseractEnv() []string {
+	if os.Getenv("OMP_THREAD_LIMIT") != "" {
+		return nil
+	}
+	return append(os.Environ(), "OMP_THREAD_LIMIT=1")
 }
 
 func (t *Tesseract) Recognize(ctx context.Context, img image.Image) (string, error) {
@@ -49,8 +72,28 @@ func (t *Tesseract) Recognize(ctx context.Context, img image.Image) (string, err
 }
 
 func execRun(ctx context.Context, bin string, stdin []byte, args ...string) ([]byte, error) {
+	return execRunEnv(ctx, nil, bin, stdin, args...)
+}
+
+// waitDelay is how long execRunEnv waits for the output pipe to close
+// after the program ends or its context does.
+const waitDelay = 2 * time.Second
+
+// execRunEnv is execRun with the environment env (nil: this process's).
+func execRunEnv(ctx context.Context, env []string, bin string, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// On Windows, a console of its own, so closing watchglass's window
+	// doesn't kill a read in flight (console_windows.go).
+	ownConsole(cmd)
+	cmd.Env = env
 	cmd.Stdin = bytes.NewReader(stdin)
+	// The context kills only the program itself. A launcher that runs
+	// Python as a child of its own (py.exe, a shell script without exec)
+	// leaves that child holding the output pipe, and Output would wait for
+	// it for as long as it runs: a stuck rapidocr check would hold up
+	// start-up for good. WaitDelay stops waiting for the pipe 2 s after the
+	// program ends or the context does.
+	cmd.WaitDelay = waitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

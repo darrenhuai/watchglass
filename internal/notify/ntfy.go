@@ -3,7 +3,9 @@ package notify
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,6 +61,12 @@ func ntfySend(ctx context.Context, target, title, body string, png []byte) error
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return fmt.Errorf("ntfy: status %d", resp.StatusCode)
+	}
+	// ntfy answers a message it took with JSON. A web page is someone
+	// else's: a Wi-Fi login or a proxy on an ntfy+http:// line, which
+	// hasn't passed the message on.
+	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/html" {
+		return errors.New("ntfy: " + notItsPage("ntfy"))
 	}
 	return nil
 }

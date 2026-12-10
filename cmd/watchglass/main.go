@@ -10,16 +10,17 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/hass"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/runner"
+	"github.com/darrenhuai/watchglass/internal/source"
 	"github.com/darrenhuai/watchglass/internal/state"
 	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
@@ -34,7 +35,7 @@ func main() {
 	ingressFrom := flag.String("ingress-from", supervisorAddr, "the one address ingress requests come from (the Supervisor's); only change it to test against a stand-in proxy")
 	python := flag.String("python", "", "Python interpreter for engine: rapidocr (default: first of python3, python on PATH that imports rapidocr)")
 	tesseract := flag.String("tesseract", "", "tesseract binary for reading text (default: tesseract on PATH, else where the installers put it, on Windows %ProgramFiles%\\Tesseract-OCR)")
-	demoMode := flag.Bool("demo", false, "try watchglass on two built-in fake cameras, with its own config in the temp dir that is reset on every start; -config and -db are not touched (also WATCHGLASS_DEMO=1)")
+	demoMode := flag.Bool("demo", false, "try watchglass on its built-in fake cameras (a printer, a scale, an electricity meter and a boiler), with its own config in the temp dir that is reset on every start; -config and -db are not touched (also WATCHGLASS_DEMO=1)")
 	healthcheck := flag.Bool("healthcheck", false, "check that the watchglass on -listen answers: exit 0 if it does, 1 if not (for container health checks)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
@@ -92,6 +93,32 @@ func main() {
 	}
 }
 
+// redactBootErr masks any URL password in an error that stops watchglass
+// at boot, the way the web UI and the logs show a source. config.Load's
+// refusals quote a source they can't use ("unsupported source
+// \"ftp://user:pass@cam/...\""), and that text goes to the console, a
+// container's log and the add-on's log page. sources are the URLs the
+// error may quote, when the caller knows them. The result still unwraps to
+// err, so errors.Is keeps working (permissionHint relies on it).
+func redactBootErr(err error, sources ...string) error {
+	if err == nil {
+		return nil
+	}
+	msg := source.RedactText(err.Error(), sources...)
+	if msg == err.Error() {
+		return err
+	}
+	return &redactedErr{msg: msg, err: err}
+}
+
+type redactedErr struct {
+	msg string
+	err error
+}
+
+func (e *redactedErr) Error() string { return e.msg }
+func (e *redactedErr) Unwrap() error { return e.err }
+
 // normalizeBasePath validates and trims -base-path. Empty stays empty — the
 // default, byte-identical to pre-BasePath behavior. A non-empty value must
 // start with "/" (the actual mistake this guards against: a bare
@@ -124,24 +151,27 @@ func run(o options) error {
 			fmt.Printf("watchglass is already running at %s; opening it.\n", url)
 			return openBrowser(url)
 		}
-		return listenError(o.listen, err)
+		return listenError(o.listen, o.demo, err)
 	}
 	defer ln.Close()
 
 	var engines ocr.Engines
+	// rapidSlow: the check for rapidocr got no answer in time; it runs
+	// again in the background once the web UI is up (recheckRapidOCR).
+	var rapidSlow bool
 	demoDir := ""
 	newConfig := false // config.yaml didn't exist and was just created empty
 	if o.demo {
 		// demo-printer reads the text when tesseract is here, so the
 		// engines are found before its config is written.
-		engines = detectEngines(o.python, o.tesseract)
+		engines, rapidSlow = detectEngines(o.python, o.tesseract)
 		d, err := prepareDemo(o.tempDir, engines.Tesseract != nil)
 		if err != nil {
 			return err
 		}
 		defer d.unlock()
 		demoDir, o.configPath, o.dbPath = d.dir, d.cfgPath, d.dbPath
-		log.Printf("demo: two fake cameras; config and history in %s, reset on every start", d.dir)
+		log.Printf("demo: %d fake cameras and %d watches; config and history in %s, reset on every start", len(demo.Scenes), demo.Watches, d.dir)
 		if engines.Tesseract == nil {
 			log.Printf("demo: tesseract isn't installed, so demo-printer watches for the pixels changing instead of reading PRINT COMPLETE")
 		}
@@ -159,7 +189,7 @@ func run(o options) error {
 
 	cfg, err := config.Load(o.configPath)
 	if err != nil {
-		return permissionHint(err)
+		return permissionHint(redactBootErr(err))
 	}
 
 	store, err := history.Open(o.dbPath)
@@ -180,17 +210,17 @@ func run(o options) error {
 	}()
 
 	if !o.demo {
-		engines = detectEngines(o.python, o.tesseract)
+		engines, rapidSlow = detectEngines(o.python, o.tesseract)
 	}
-	if err := checkEngines(cfg.Watches, engines); err != nil {
-		return err
-	}
+	// A watch whose engine isn't here doesn't start, and says what to
+	// install on its page, in the list and in Home Assistant; the rest
+	// run (supervisor.Start, startWatches).
 
 	needsFFmpegWatch := ""
 	for _, w := range cfg.Watches {
 		kind, err := config.SourceKind(w.Source)
 		if err != nil {
-			return err
+			return redactBootErr(err, w.Source)
 		}
 		if kind == "ffmpeg" && needsFFmpegWatch == "" {
 			needsFFmpegWatch = w.Name
@@ -203,7 +233,7 @@ func run(o options) error {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := runContext()
 	defer stop()
 
 	reg := state.New(10)
@@ -217,6 +247,9 @@ func run(o options) error {
 	}()
 	sup := supervisor.New(store, reg, engines, log.Printf)
 	defer sup.StopAll()
+	if rapidSlow {
+		sup.SetRapidOCR(nil, supervisor.ErrRapidOCRChecking)
+	}
 
 	if cfg.MQTT != nil {
 		// hass.Start makes the publisher before it starts connecting, and
@@ -235,6 +268,8 @@ func run(o options) error {
 		pub.SyncAsync(cfg.Watches)
 		sup.OnEvent = pub.OnEvent
 		sup.OnHealth = pub.OnHealth
+		sup.OnReport = func(name string, rp runner.Report) { pub.OnReport(name, hass.Report(rp)) }
+		sup.OnStart = tellStart(pub)
 		log.Printf("mqtt: publishing to %s (discovery prefix %s); changes to the mqtt: block need a restart", hass.RedactBroker(cfg.MQTT.Broker), cfg.MQTT.DiscoveryPrefix)
 	}
 
@@ -288,6 +323,20 @@ func run(o options) error {
 		ws.MQTTStatus = pub.Status
 	}
 	ws.OnConfigChanged = configChanged(sup, publish)
+	if rapidSlow {
+		go recheckRapidOCR(ctx, func(ctx context.Context) (*ocr.RapidOCR, error) {
+			return probeRapidOCRWithin(ctx, o.python, rapidRecheckTimeout)
+		}, func(e ocr.Engine, why error) {
+			sup.SetRapidOCR(e, why)
+			if e != nil {
+				ws.SetRapidOCR(e)
+			}
+		}, func() int {
+			// The web server's list, not the one at start-up: a watch
+			// saved while it waited starts with what was saved.
+			return ws.RetryFailed(ctx, supervisor.ErrRapidOCRChecking)
+		}, log.Printf)
+	}
 
 	if cfg.Auth == nil && !isLoopback(o.listen) {
 		// SUPERVISOR_TOKEN: the Home Assistant add-on runs this same image.
@@ -358,22 +407,28 @@ func configChanged(sup *supervisor.Supervisor, publish func([]config.Watch)) fun
 	}
 }
 
-// checkEngines is the boot-time refusal for a config that can't run: every
-// OCR watch must resolve its engine — tesseract (ocr.FindTesseract), a Python with
-// rapidocr, or the built-in seven-segment decoder — before anything
-// starts, so a missing binary is
-// one clear error at launch rather than N watches failing in the log.
-// pixel_change watches never read an engine and are skipped.
-func checkEngines(watches []config.Watch, engines ocr.Engines) error {
-	for _, w := range watches {
-		if w.Trigger.Type == "pixel_change" {
-			continue
+// tellStart passes how each start of a watch went to Home Assistant, so a
+// watch that isn't running doesn't look healthy there: with the reason the
+// web UI gives when it failed.
+func tellStart(pub *hass.Publisher) func(string, *supervisor.StartFailure) {
+	return func(name string, failed *supervisor.StartFailure) {
+		if failed == nil {
+			pub.OnStarted(name)
+			return
 		}
-		if _, err := engines.For(w.Engine); err != nil {
-			return fmt.Errorf("watch %q %w", w.Name, err)
+		pub.OnStartFailed(name, web.StartReason(failed.Err), failed.Since)
+	}
+}
+
+// engineMissing is a start that failed because an engine the watch reads
+// with isn't on this machine, or hasn't answered yet.
+func engineMissing(err error) bool {
+	for _, e := range []error{ocr.ErrNoTesseract, ocr.ErrNoRapidOCR, supervisor.ErrRapidOCRChecking, supervisor.ErrRapidOCRSlow} {
+		if errors.Is(err, e) {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 // startWatches starts every configured watch, logging and continuing past
@@ -391,7 +446,13 @@ func checkEngines(watches []config.Watch, engines ocr.Engines) error {
 func startWatches(ctx context.Context, sup *supervisor.Supervisor, watches []config.Watch, logf func(string, ...any)) {
 	for _, w := range watches {
 		if err := sup.Start(ctx, w); err != nil {
-			logf("ERROR: watch %q failed to start: %v (fix its config in the web UI or config.yaml)", w.Name, err)
+			if engineMissing(err) {
+				// The reason says what to install, or that the engine
+				// is checked again: the config may be fine.
+				logf("ERROR: watch %q failed to start: %s", w.Name, supervisor.WithoutName(w.Name, err))
+				continue
+			}
+			logf("ERROR: watch %q failed to start: %s (fix its config in the web UI or config.yaml)", w.Name, supervisor.WithoutName(w.Name, err))
 			continue
 		}
 		logf("watching %q (%s every %v)", w.Name, w.Trigger.Type, time.Duration(w.Interval))

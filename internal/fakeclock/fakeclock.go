@@ -54,6 +54,19 @@ func (c *Clock) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
+// AfterAt is After for a time rather than a wait: the channel receives
+// the clock's time once Add has moved it to t or past it, or at once when
+// it already is. Unlike After(t.Sub(c.Now())), it can't miss an Add that
+// lands between the two calls.
+func (c *Clock) AfterAt(t time.Time) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := make(chan time.Time, 1)
+	c.waiting = append(c.waiting, waiter{at: t, ch: ch})
+	c.fire()
+	return ch
+}
+
 // Waiting is how many Afters have not fired yet.
 func (c *Clock) Waiting() int {
 	c.mu.Lock()

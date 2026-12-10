@@ -243,7 +243,10 @@ main:focus { outline: none; }
 /* Home Assistant (MQTT) connection, right of the brand, only when
    config.yaml has an mqtt: block. Quiet when connected: dim words and a
    mint LED. Not connected puts the reason in full-strength text next to
-   the red LED, because every HA entity is stale until it is fixed. When
+   the red LED, because every HA entity is stale until it is fixed.
+   Connected with a watch name another watchglass also uses (is-warn)
+   gets an amber LED and full-strength words: it works, but Home
+   Assistant mixes the two watches into one device. When
    it doesn't fit beside the brand (a phone, a long reason) the topbar
    wraps and it takes its own line under the brand, left-aligned, rather
    than squeezing into a ragged right-hand column. */
@@ -260,7 +263,8 @@ main:focus { outline: none; }
 }
 .ha-status .led { align-self: flex-start; margin-top: 0.3em; }
 .ha-status-text { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; }
-.ha-status.is-down .ha-status-text { color: var(--text); }
+.ha-status.is-down .ha-status-text,
+.ha-status.is-warn .ha-status-text { color: var(--text); }
 .ha-status-name { color: var(--text-dim); }
 
 /* -demo: a full-bleed line under the topbar, content-aligned like it.
@@ -284,7 +288,8 @@ main:focus { outline: none; }
    Restrained signal indicators, always paired with text. Shape is a second
    channel next to hue: running = solid green, fired = solid amber inside a
    ring (amber and mint share a luminance, so hue alone fails for
-   deuteranopes), error = solid red, stopped = solid grey (unlit), no data
+   deuteranopes; in the Home Assistant line the same amber means connected
+   with a warning, which the words beside it give), error = solid red, stopped = solid grey (unlit), no data
    yet = hollow grey ring, running but no digit decoded = half-lit mint
    (a mint ring around a dim core: the watch is fine, the reading isn't). */
 .led {
@@ -363,6 +368,8 @@ main:focus { outline: none; }
   color: var(--text);
   overflow-wrap: anywhere;
 }
+/* Why a stopped watch didn't start ends with what to do, so it is whole. */
+.status-detail-stopped .status-summary { display: block; -webkit-line-clamp: none; }
 
 /* errHint's advice under the sentence: what to try, not what broke, so
    it is quieter than the summary and never clamped. */
@@ -1214,7 +1221,7 @@ select.needs-engine option { color: var(--text); }
    saved watch that didn't restart, a failed delete). Same header block as
    the detail page, a statement of where things stand, the reason in plain
    words, the raw chain behind a disclosure, and the way out as buttons. */
-.error-head h1 { margin-top: 10px; }
+.error-head h1 { margin-top: 10px; min-width: 0; overflow-wrap: anywhere; }
 .error-panel { max-width: 640px; border-color: var(--red-a30); }
 .error-message {
   display: flex;
@@ -1920,10 +1927,17 @@ fieldset > .field-error { margin-top: var(--space-2); }
 }
 .drift-actions form { margin: 0; }
 .drift-note {
-  margin: 0 0 var(--space-3);
+  max-width: 72ch;
   font-size: var(--fs-sm);
+  line-height: 1.45;
   color: var(--text-dim);
 }
+/* At the panel rule's specificity: the note is its block's last paragraph,
+   which `.panel p:last-child` would leave with no margin, so it ran into
+   the readout under it. The readout pulls itself up by --space-2 (its
+   negative top margin), which this margin collapses with: the sum leaves
+   --space-3 between them. */
+.panel p.drift-note { margin: 0 0 calc(var(--space-3) + var(--space-2)); }
 
 /* Two rows at every width: the LED, the label, the fired tag and the time
    (flush right) on the first, the reading full width under them. With the
@@ -2230,6 +2244,22 @@ fieldset > .field-error { margin-top: var(--space-2); }
   border-radius: var(--radius-sm);
   background: var(--gate-a15);
   color: var(--text);
+}
+/* Live's line when the watch's polls take longer than its interval
+   (live.html .slow-status). Amber like the position warning: it is about
+   when readings come, not a failure. */
+.slow-status {
+  width: fit-content;
+  max-width: 72ch;
+  margin: 0 0 var(--space-3);
+  padding: 6px 10px;
+  border: 1px solid var(--amber-a55);
+  border-radius: var(--radius-sm);
+  background: var(--amber-a15);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
 }
 /* The CSV link under Live. */
 .live-export { margin: var(--space-3) 0 0; font-size: var(--fs-sm); }

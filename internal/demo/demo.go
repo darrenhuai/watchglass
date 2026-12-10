@@ -1,15 +1,19 @@
 // Package demo is the fake camera built into the binary, so watchglass can
 // be tried with no camera, no Python and no clone: `watchglass -demo`, or a
-// watch whose source is demo:printer or demo:sevenseg.
+// watch whose source is demo:printer, demo:sevenseg, demo:meter or
+// demo:boiler.
 //
-// Each scene is six pre-rendered frames (the same PNGs examples/demo's
-// fakecam.py serves). A scene plays a 40 second loop: frames 0-4 for 4
-// seconds each, then the last frame held for 20 seconds, which is long
-// enough for a watch polling every 2 seconds with confirm 2 to believe it
-// and fire. The loop is a pure function of the time since the process
-// started, so every watch and every snapshot request sees the same frame
-// at the same moment, and a fresh start reaches the last frame 20 seconds
-// in rather than wherever a wall-clock loop happens to be.
+// The printer, sevenseg and boiler scenes are six pre-rendered frames
+// each (the same PNGs examples/demo's fakecam.py serves). Such a scene
+// plays a 40 second loop: frames 0-4 for 4 seconds each, then the last
+// frame held for 20 seconds, which is long enough for a watch polling
+// every 2 seconds with confirm 2 to believe it and fire. The meter scene
+// is no loop: it is an electricity meter whose total climbs 0.1 kWh every
+// 4 seconds from 4821.3 kWh and never goes down, drawn from embedded digit
+// pictures (meter.go). Both are pure functions of the time since the
+// process started, so every watch and every snapshot request sees the same
+// frame at the same moment, and a fresh start reaches the last frame 20
+// seconds in rather than wherever a wall-clock loop happens to be.
 package demo
 
 import (
@@ -24,10 +28,11 @@ import (
 	"time"
 )
 
-//go:embed frames/printer/*.png frames/sevenseg/*.png
+//go:embed frames/printer/*.png frames/sevenseg/*.png frames/boiler/*.png frames/meter/*.png
 var frameFiles embed.FS
 
-// Prefix starts every demo source: demo:printer, demo:sevenseg.
+// Prefix starts every demo source: demo:printer, demo:sevenseg, demo:meter,
+// demo:boiler.
 const Prefix = "demo:"
 
 const (
@@ -37,10 +42,19 @@ const (
 	// SevenSeg is a red four-digit LED readout climbing 23.5, 23.7, 24.1,
 	// 24.6, 25.0 and holding 25.3.
 	SevenSeg = "sevenseg"
+	// Meter is an electricity meter's amber six-digit kWh total,
+	// 04821.3 at the start and 0.1 higher every MeterStep.
+	Meter = "meter"
+	// Boiler is a boiler's blue two-digit panel: the flow temperature
+	// 52, 55, 58, 61, 63, then the fault code E4 held.
+	Boiler = "boiler"
 )
 
 // Scenes lists the scene names in the order the UI mentions them.
-var Scenes = []string{Printer, SevenSeg}
+var Scenes = []string{Printer, SevenSeg, Meter, Boiler}
+
+// looped reports whether scene plays the 40 second loop of six frames.
+func looped(scene string) bool { return scene != Meter && Valid(scene) }
 
 const (
 	frameCount = 6
@@ -72,9 +86,12 @@ func FrameIndex(elapsed time.Duration) int {
 	return frameCount - 1
 }
 
-// FramePNG is frame i of scene as the embedded PNG bytes.
+// FramePNG is frame i of a looped scene as the embedded PNG bytes.
 func FramePNG(scene string, i int) ([]byte, error) {
-	if !Valid(scene) {
+	if !looped(scene) {
+		if Valid(scene) {
+			return nil, fmt.Errorf("demo scene %q is drawn, not a loop of frames", scene)
+		}
 		return nil, fmt.Errorf("unknown demo scene %q", scene)
 	}
 	if i < 0 || i >= frameCount {
@@ -89,10 +106,11 @@ type decoded struct {
 	err    error
 }
 
-var cache = map[string]*decoded{Printer: {}, SevenSeg: {}}
+var cache = map[string]*decoded{Printer: {}, SevenSeg: {}, Boiler: {}}
 
-// Frames is scene's frames, decoded once and shared. Callers must treat
-// the images as read-only (imgproc.Crop copies before anything is drawn).
+// Frames is a looped scene's frames, decoded once and shared. Callers must
+// treat the images as read-only (imgproc.Crop copies before anything is
+// drawn).
 func Frames(scene string) ([]image.Image, error) {
 	d, ok := cache[scene]
 	if !ok {
@@ -138,10 +156,13 @@ func NewSource(scene string) (*Source, error) {
 	return &Source{scene: scene, Start: epoch, Now: time.Now}, nil
 }
 
-// Grab returns the frame the loop is showing now.
+// Grab returns the frame the scene is showing now.
 func (s *Source) Grab(ctx context.Context) (image.Image, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if s.scene == Meter {
+		return MeterFrame(MeterTenths(s.Now().Sub(s.Start)))
 	}
 	frames, err := Frames(s.scene)
 	if err != nil {
@@ -151,11 +172,14 @@ func (s *Source) Grab(ctx context.Context) (image.Image, error) {
 }
 
 // Names spells the valid sources for an error message:
-// "demo:printer or demo:sevenseg".
+// "demo:printer, demo:sevenseg, demo:meter or demo:boiler".
 func Names() string {
 	out := make([]string, len(Scenes))
 	for i, s := range Scenes {
 		out[i] = Prefix + s
 	}
-	return strings.Join(out, " or ")
+	if len(out) < 2 {
+		return strings.Join(out, "")
+	}
+	return strings.Join(out[:len(out)-1], ", ") + " or " + out[len(out)-1]
 }

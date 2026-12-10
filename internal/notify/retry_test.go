@@ -19,12 +19,28 @@ func TestTransient(t *testing.T) {
 		{"got unexpected HTTP status: 503 Service Unavailable", true},
 		{"read tcp: wsarecv: An existing connection was forcibly closed by the remote host.", true},
 		{"unexpected EOF", true},
+		// A new connection closed before any answer (a server starting up,
+		// Docker's port proxy before the container is up).
+		{`matrix: failed to get login flows: executing GET request: Get "http://127.0.0.1:8008": http: server closed idle connection`, true},
+		{`Post "http://h/hook": http: server closed idle connection`, true},
 		{"ntfy: status 404", false},
 		{"ntfy: status 401", false},
 		{"ntfy: status 403", false},
 		{"failed: status code: 400", false},
 		{"got unexpected HTTP status: 401 Unauthorized", false},
-		{`Post "https://h": tls: failed to verify certificate: x509: certificate signed by unknown authority`, false},
+		// Zulip and Rocket.Chat put the code after words of their own.
+		{"zulip: failed to send zulip message: response status code unexpected: 503", true},
+		{"zulip: failed to send zulip message: response status code unexpected: 429, body: rate limited", true},
+		{"zulip: failed to send zulip message: response status code unexpected: 401, body: invalid key", false},
+		{"rocketchat: notification failed: 503 ", true},
+		{`rocketchat: notification failed: 500 {"error":"x"}`, true},
+		{"rocketchat: notification failed: 403 forbidden", false},
+		// While the line is down a router or a Wi-Fi login answers for the
+		// service with a certificate and a page of its own: tried again.
+		{`Post "https://h": tls: failed to verify certificate: x509: certificate signed by unknown authority`, true},
+		{`Post "https://api.telegram.org/bot": tls: failed to verify certificate: x509: certificate is valid for router.lan, not api.telegram.org`, true},
+		{"telegram: a page that isn't Telegram's (a Wi-Fi login or a proxy?)", true},
+		{"ntfy: a page that isn't ntfy's (a Wi-Fi login or a proxy?)", true},
 		{`Post "https://h": http: server gave HTTP response to HTTPS client`, false},
 		// Answers with no status code: retried only when they say "busy".
 		// Telegram's error is the API's description alone, Slack's its
@@ -95,6 +111,11 @@ func TestShortCauseAndDescribe(t *testing.T) {
 		{"something the library said: with a part at the end", "with a part at the end", "ntfy+http://127.0.0.1:8669 answered: with a part at the end"},
 		{"failed to send telegram notification: Too Many Requests: retry after 35", "rate limited", "ntfy+http://127.0.0.1:8669 answered: rate limited"},
 		{"read tcp 10.0.0.2:51000->10.0.0.9:80: wsarecv: An established connection was aborted by the software in your host machine.", "connection reset", "couldn't reach ntfy+http://127.0.0.1:8669 (connection reset)"},
+		{`Put "http://127.0.0.1:8669": http: server closed idle connection`, "connection dropped", "couldn't reach ntfy+http://127.0.0.1:8669 (connection dropped)"},
+		{`Put "https://127.0.0.1:8669": tls: failed to verify certificate: x509: certificate signed by unknown authority`, "untrusted certificate",
+			"ntfy+http://127.0.0.1:8669 answered with a certificate watchglass doesn't trust (a self-signed one, or a Wi-Fi login or a router while the line is down?)"},
+		{"ntfy: a page that isn't ntfy's (a Wi-Fi login or a proxy?)", "a page that isn't ntfy's (a Wi-Fi login or a proxy?)",
+			"ntfy+http://127.0.0.1:8669 answered: a page that isn't ntfy's (a Wi-Fi login or a proxy?)"},
 	} {
 		if got := ShortCause(c.msg); got != c.short {
 			t.Errorf("ShortCause(%q) = %q, want %q", c.msg, got, c.short)

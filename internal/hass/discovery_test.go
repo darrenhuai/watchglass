@@ -2,6 +2,7 @@ package hass
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -89,8 +90,14 @@ func TestSyncPublishesDiscoveryConfigs(t *testing.T) {
 	if payload["unique_id"] != "watchglass_printer-lcd_reading" {
 		t.Errorf("unique_id = %v", payload["unique_id"])
 	}
-	if payload["availability_topic"] != "watchglass/status" {
-		t.Errorf("availability_topic = %v", payload["availability_topic"])
+	// The Reading is unavailable while watchglass is stopped, as it was,
+	// and also while its watch is down or stale (M2.1): Home Assistant
+	// takes availability_topic or a list, never both.
+	if payload["availability_topic"] != nil {
+		t.Errorf("availability_topic = %v, want it in the availability list", payload["availability_topic"])
+	}
+	if got, _ := json.Marshal(payload["availability"]); string(got) != `[{"topic":"watchglass/status"},{"topic":"watchglass/printer-lcd/available"}]` || payload["availability_mode"] != "all" {
+		t.Errorf("availability = %s, mode %v", got, payload["availability_mode"])
 	}
 	dev, ok := payload["device"].(map[string]any)
 	if !ok {
@@ -142,8 +149,9 @@ func TestSyncSkipsSlugCollisions(t *testing.T) {
 			count++
 		}
 	}
-	if count != 4 {
-		t.Errorf("expected exactly 4 configs for the first watch, got %d", count)
+	// reading, health, problem, motion, snapshot
+	if count != 5 {
+		t.Errorf("expected exactly 5 configs for the first watch, got %d", count)
 	}
 	if len(logged) == 0 {
 		t.Error("collision must be logged")
@@ -151,6 +159,23 @@ func TestSyncSkipsSlugCollisions(t *testing.T) {
 	if !p.skipped["printer lcd"] {
 		t.Error("collided watch must be tracked as skipped for event publishing")
 	}
+}
+
+// The log line names the watch to rename: the skipped one. Renaming or
+// deleting the first one would hand its Home Assistant device, history
+// and Energy statistics included, to the second.
+func TestSlugCollisionLogNamesTheSkippedWatch(t *testing.T) {
+	var logged []string
+	fc := &fakeClient{}
+	p := NewPublisher(fc, mqttCfg(), func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) })
+	p.Sync([]config.Watch{testWatch("Boiler (main)"), testWatch("boiler main")})
+	want := `mqtt: watch "boiler main" isn't sent to Home Assistant: its name gives the same ID, "boiler-main", as watch "Boiler (main)", which comes first. Rename "boiler main"`
+	for _, l := range logged {
+		if l == want {
+			return
+		}
+	}
+	t.Errorf("no line %q in the log:\n%s", want, strings.Join(logged, "\n"))
 }
 
 func TestSyncSameSlugRenamePreservesConfigs(t *testing.T) {

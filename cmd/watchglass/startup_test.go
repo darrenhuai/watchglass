@@ -8,8 +8,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/darrenhuai/watchglass/internal/config"
@@ -101,7 +105,8 @@ func TestPrepareDemoLeavesTheWorkingConfigAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Watches) != 2 || cfg.Watches[0].Source != "demo:printer" || cfg.Watches[1].Source != "demo:sevenseg" {
+	if len(cfg.Watches) != 4 || cfg.Watches[0].Source != "demo:printer" || cfg.Watches[1].Source != "demo:sevenseg" ||
+		cfg.Watches[2].Source != "demo:meter" || cfg.Watches[3].Source != "demo:boiler" {
 		t.Errorf("demo watches = %+v", cfg.Watches)
 	}
 
@@ -253,11 +258,19 @@ func TestRunOnATakenPortFailsBeforeTouchingTheDemo(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "Another program is already using "+listen) {
 		t.Fatalf("run = %v, want the port-taken explanation", err)
 	}
+	// The hint keeps -demo: without it, following it starts the user's
+	// own config.
+	if !strings.Contains(err.Error(), "start watchglass from a terminal on a free port with -demo -listen 127.0.0.1:") {
+		t.Errorf("run = %v, want the hint to keep -demo", err)
+	}
 	if raw, _ := os.ReadFile(d.dbPath); string(raw) != "running demo's history" {
 		t.Errorf("the demo was reset before the listen failed: %q", raw)
 	}
 }
 
+// The hint names the first of the next ten ports that binds, as the flag
+// to add rather than a command ("watchglass -listen ..." fails as typed
+// in PowerShell and in a Unix shell).
 func TestListenErrorSuggestsAFreePort(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -269,15 +282,175 @@ func TestListenErrorSuggestsAFreePort(t *testing.T) {
 		t.Fatal("listening twice on one port succeeded")
 	}
 	port := taken.Addr().(*net.TCPAddr).Port
-	got := listenError(taken.Addr().String(), lerr).Error()
-	want := fmt.Sprintf("watchglass -listen 127.0.0.1:%d", port+1)
-	if !strings.Contains(got, "Another program is already using") || !strings.Contains(got, want) {
-		t.Errorf("listenError = %q, want the port explanation and %q", got, want)
+	got := listenError(taken.Addr().String(), false, lerr).Error()
+	m := regexp.MustCompile(`\nAnother program is already using 127\.0\.0\.1:\d+\. Close it, or start watchglass from a terminal on a free port with -listen 127\.0\.0\.1:(\d+)$`).FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("listenError = %q", got)
+	}
+	// The port it names was free when it said so (another program on this
+	// machine may have taken it since, so only the range is checked here).
+	if p, _ := strconv.Atoi(m[1]); p <= port || p > port+10 {
+		t.Errorf("suggested port %d, want one of %d to %d", p, port+1, port+10)
+	}
+	if strings.Contains(got, "watchglass -listen") {
+		t.Errorf("listenError = %q: a command typed as is fails in PowerShell", got)
 	}
 	// Anything else passes through unchanged.
 	other := errors.New("listen tcp: lookup nowhere: no such host")
-	if got := listenError("nowhere:80", other); got != other {
+	if got := listenError("nowhere:80", false, other); got != other {
 		t.Errorf("listenError(other) = %v", got)
+	}
+}
+
+// Taken ports are skipped; with all ten taken it doesn't call the one it
+// names free; -demo stays in the flag.
+func TestListenErrorChecksThePortItSuggests(t *testing.T) {
+	taken := map[string]bool{}
+	origFree, origAnswers := portFree, portAnswers
+	portFree = func(addr string) bool { return !taken[addr] }
+	portAnswers = func(string) bool { return false }
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	for p := 8081; p <= 8083; p++ {
+		taken[fmt.Sprintf("127.0.0.1:%d", p)] = true
+	}
+	cases := []struct {
+		name, listen string
+		demo         bool
+		want         string
+	}{
+		{"skips taken ports", "127.0.0.1:8080", false, "Close it, or start watchglass from a terminal on a free port with -listen 127.0.0.1:8084"},
+		{"demo", "127.0.0.1:8080", true, "Close it, or start watchglass from a terminal on a free port with -demo -listen 127.0.0.1:8084"},
+		{"all interfaces", ":9000", false, "Close it, or start watchglass from a terminal on a free port with -listen :9001"},
+		{"last port", "127.0.0.1:65535", false, "Close it, or start watchglass from a terminal on another port with -listen"},
+	}
+	for _, c := range cases {
+		got := listenError(c.listen, c.demo, inUse).Error()
+		if !strings.HasSuffix(got, c.want) {
+			t.Errorf("%s: %q, want it to end %q", c.name, got, c.want)
+		}
+	}
+	for p := 8084; p <= 8090; p++ {
+		taken[fmt.Sprintf("127.0.0.1:%d", p)] = true
+	}
+	got := listenError("127.0.0.1:8080", true, inUse).Error()
+	if want := "Close it, or start watchglass from a terminal on another port, for example with -demo -listen 127.0.0.1:8091"; !strings.HasSuffix(got, want) {
+		t.Errorf("all ten taken: %q, want it to end %q", got, want)
+	}
+}
+
+// With -listen on every interface (no host, 0.0.0.0 or ::) the next ports
+// are tried on 127.0.0.1: binding every interface, even for a moment, can
+// raise a Windows Firewall prompt while watchglass exits with an error.
+// The hint still names the host the user gave. Any other host is tried as
+// it is. For every interface a port that binds on loopback is also
+// connected to on 127.0.0.1 and ::1, to see a program listening on every
+// interface. No socket is opened here: portFree and portAnswers record
+// what they are asked.
+func TestListenErrorProbesLoopbackForAllInterfaces(t *testing.T) {
+	var asked []string
+	origFree, origAnswers := portFree, portAnswers
+	portFree = func(addr string) bool {
+		asked = append(asked, "bind "+addr)
+		return addr != "127.0.0.1:8081" && addr != "192.168.1.5:8081"
+	}
+	portAnswers = func(addr string) bool {
+		asked = append(asked, "dial "+addr)
+		return false
+	}
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	loopback := []string{"bind 127.0.0.1:8081", "bind 127.0.0.1:8082", "dial 127.0.0.1:8082", "dial [::1]:8082"}
+	cases := []struct {
+		listen, want string
+		probes       []string
+	}{
+		{":8080", "-listen :8082", loopback},
+		{"0.0.0.0:8080", "-listen 0.0.0.0:8082", loopback},
+		{"[::]:8080", "-listen [::]:8082", loopback},
+		{"192.168.1.5:8080", "-listen 192.168.1.5:8082", []string{"bind 192.168.1.5:8081", "bind 192.168.1.5:8082"}},
+		{"localhost:8080", "-listen localhost:8081", []string{"bind localhost:8081"}},
+	}
+	for _, c := range cases {
+		asked = nil
+		got := listenError(c.listen, false, inUse).Error()
+		if !strings.HasSuffix(got, "on a free port with "+c.want) {
+			t.Errorf("%s: %q, want it to end %q", c.listen, got, c.want)
+		}
+		if !reflect.DeepEqual(asked, c.probes) {
+			t.Errorf("%s: tried %q, want %q", c.listen, asked, c.probes)
+		}
+	}
+}
+
+// Windows lets 127.0.0.1:N bind while another program listens on
+// 0.0.0.0:N (or [::]:N), and watchglass's own listen on every interface
+// would then fail the same way. Here every loopback bind succeeds, as it
+// does there; a port something answers on, over IPv4 or IPv6, is skipped.
+// A listen on one address doesn't connect: the bind there is what counts.
+func TestListenErrorSkipsAPortHeldOnEveryInterface(t *testing.T) {
+	var dialed []string
+	origFree, origAnswers := portFree, portAnswers
+	portFree = func(string) bool { return true }
+	portAnswers = func(addr string) bool {
+		dialed = append(dialed, addr)
+		return addr == "127.0.0.1:8081" || addr == "[::1]:8082"
+	}
+	t.Cleanup(func() { portFree, portAnswers = origFree, origAnswers })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	for _, listen := range []string{":8080", "0.0.0.0:8080", "[::]:8080"} {
+		host, _, _ := net.SplitHostPort(listen)
+		want := "on a free port with -listen " + net.JoinHostPort(host, "8083")
+		if got := listenError(listen, false, inUse).Error(); !strings.HasSuffix(got, want) {
+			t.Errorf("%s: %q, want it to end %q", listen, got, want)
+		}
+	}
+	dialed = nil
+	if got, want := listenError("192.168.1.5:8080", false, inUse).Error(), "on a free port with -listen 192.168.1.5:8081"; !strings.HasSuffix(got, want) {
+		t.Errorf("one address: %q, want it to end %q", got, want)
+	}
+	if len(dialed) != 0 {
+		t.Errorf("one address: connected to %q, want no connect", dialed)
+	}
+}
+
+// The same with a real socket: something listening on 127.0.0.1:N stands
+// in for a program on every interface that a connect reaches. The bind is
+// made to succeed, as Windows' loopback bind does beside a program on
+// 0.0.0.0:N, so only the connect can see that N is taken.
+func TestListenErrorConnectsToSeeAPortHeldOnEveryInterface(t *testing.T) {
+	// The hint looks at the ten ports after the one asked for, so the held
+	// port needs room after it: one near 65535 is kept open and another
+	// one taken.
+	var held net.Listener
+	for range 20 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		if l.Addr().(*net.TCPAddr).Port <= 65525 {
+			held = l
+			break
+		}
+	}
+	if held == nil {
+		t.Skip("every port the system handed out was near 65535")
+	}
+	n := held.Addr().(*net.TCPAddr).Port
+	orig := portFree
+	portFree = func(string) bool { return true }
+	t.Cleanup(func() { portFree = orig })
+	inUse := &net.OpError{Op: "listen", Net: "tcp", Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRINUSE}}
+	got := listenError(":"+strconv.Itoa(n-1), false, inUse).Error()
+	m := regexp.MustCompile(`on a free port with -listen :(\d+)$`).FindStringSubmatch(got)
+	if m == nil {
+		t.Fatalf("listenError = %q", got)
+	}
+	// Another program on this machine may answer on the ports after N, so
+	// only the range is checked past N.
+	if p, _ := strconv.Atoi(m[1]); p <= n || p > n+9 {
+		t.Errorf("suggested port %d, which is the one held (%d) or out of range", p, n)
 	}
 }
 
@@ -468,7 +641,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 		return nil, errors.New("no Python with the rapidocr package (python3: probe failed: ModuleNotFoundError: No module named 'rapidocr')")
 	}
 
-	e, line := findEngines("", "", found(`C:\Program Files\Tesseract-OCR\tesseract.exe`), rapidNo)
+	e, line, _ := findEngines("", "", found(`C:\Program Files\Tesseract-OCR\tesseract.exe`), rapidNo)
 	if want := `engines: tesseract=C:\Program Files\Tesseract-OCR\tesseract.exe, sevenseg=built-in, rapidocr=not installed`; line != want {
 		t.Errorf("line = %q\nwant  %q", line, want)
 	}
@@ -482,7 +655,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 		t.Error("an engine nobody asked for must not put its probe error in the log")
 	}
 
-	e, line = findEngines("", "", missing, rapidOK)
+	e, line, _ = findEngines("", "", missing, rapidOK)
 	if want := "engines: tesseract=missing (" + ocr.TesseractInstall() + `, then restart watchglass; or pass -tesseract <path>), sevenseg=built-in, rapidocr=C:\Py\python.exe`; line != want {
 		t.Errorf("line = %q\nwant  %q", line, want)
 	}
@@ -491,7 +664,7 @@ func TestFindEnginesReportsInOneLine(t *testing.T) {
 	}
 
 	// Named on the command line, a failure says why.
-	_, line = findEngines(`D:\py.exe`, `D:\tess.exe`, func(string) (string, error) { return "", errors.New(`-tesseract D:\tess.exe: not found`) }, rapidNo)
+	_, line, _ = findEngines(`D:\py.exe`, `D:\tess.exe`, func(string) (string, error) { return "", errors.New(`-tesseract D:\tess.exe: not found`) }, rapidNo)
 	for _, want := range []string{`tesseract=missing (-tesseract D:\tess.exe: not found)`, "rapidocr=unavailable (no Python with the rapidocr package"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line %q should contain %q", line, want)

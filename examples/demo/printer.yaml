@@ -1,7 +1,7 @@
-# watchglass demo rig config — watches the fake printer camera (fakecam.py).
+# watchglass demo rig config: watches the fake printer camera (fakecam.py).
 # Run: go run ./cmd/watchglass -config examples/demo/printer.yaml -db demo.db -listen 127.0.0.1:8123
 # See examples/demo/README.md for the full two-terminal walkthrough. To try
-# watchglass without any of this, run `watchglass -demo` instead.
+# watchglass without any of this, run `./watchglass -demo` instead.
 watches:
   - name: demo-printer
     source: http://127.0.0.1:8100/snapshot.jpg
@@ -12,8 +12,9 @@ watches:
     region: {x: 0.0312, y: 0.4167, w: 0.9375, h: 0.2222}
     # Fires on the text itself. Needs tesseract on PATH, or add
     # `engine: rapidocr` with a Python that has `pip install rapidocr
-    # onnxruntime` — without one of them watchglass refuses to start this
-    # watch. No OCR engine at all? Swap in the pixel_change block below.
+    # onnxruntime`. Without one of them this watch doesn't start, and its
+    # page says what to install. No OCR engine at all? Swap in the
+    # pixel_change block below.
     trigger:
       type: ocr_match
       pattern: "(?i)print complete"

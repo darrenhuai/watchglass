@@ -5,14 +5,15 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/darrenhuai/watchglass/internal/config"
+	"github.com/darrenhuai/watchglass/internal/fakeclock"
 	"github.com/darrenhuai/watchglass/internal/health"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/trigger"
@@ -93,7 +94,7 @@ func TestOCRWatchFiresAndNotifies(t *testing.T) {
 	}
 	// A14: the body names the watch, so a plain webhook (which gets only
 	// the body) still says which one fired.
-	if want := "watchglass: test-watch | test-watch: pattern matched — PRINT COMPLETE"; notifier.sent[0] != want {
+	if want := "watchglass: test-watch | test-watch: pattern matched: PRINT COMPLETE"; notifier.sent[0] != want {
 		t.Errorf("notification = %q, want %q", notifier.sent[0], want)
 	}
 }
@@ -211,7 +212,7 @@ func (c *captureOCR) Recognize(ctx context.Context, img image.Image) (string, er
 
 func TestTickOrdersStoreThenHookThenNotify(t *testing.T) {
 	// Create a real store
-	store, err := history.Open(filepath.Join(t.TempDir(), "t.db"))
+	store, err := history.Open(testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestTickChanged(t *testing.T) {
 }
 
 func TestHealthNotifiesOnDownAndRecovery(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	notifier := &fakeNotifier{}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 2
@@ -404,7 +405,7 @@ func TestHealthNotifiesOnDownAndRecovery(t *testing.T) {
 	if len(notifier.sent) != 1 {
 		t.Errorf("already-down must not re-notify, got %v", notifier.sent)
 	}
-	failing.fail = false
+	failing.fail.Store(false)
 	if _, err := r.Tick(ctx); err != nil {
 		t.Fatalf("recovered grab: %v", err)
 	}
@@ -441,13 +442,21 @@ func TestTickReturnsEvaluatedEvent(t *testing.T) {
 	}
 }
 
-// flakySource fails on demand so health transitions can be driven.
+// flakySource fails on demand so health transitions can be driven. fail
+// is atomic: a test may flip it while Run polls on another goroutine.
 type flakySource struct {
-	fail bool
+	fail atomic.Bool
+}
+
+// newFlakySource is a flakySource that fails from the start or not.
+func newFlakySource(fail bool) *flakySource {
+	f := &flakySource{}
+	f.fail.Store(fail)
+	return f
 }
 
 func (f *flakySource) Grab(ctx context.Context) (image.Image, error) {
-	if f.fail {
+	if f.fail.Load() {
 		return nil, errors.New("connection refused")
 	}
 	return flat(10, 10, 128), nil
@@ -570,7 +579,7 @@ func TestOCRFailureCountsTowardHealth(t *testing.T) {
 // one "healthy" — on the first poll that produces a reading — and nothing
 // while the source is still failing.
 func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	notifier := &fakeNotifier{}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 2
@@ -588,7 +597,7 @@ func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
 	if len(events) != 0 || len(notifier.sent) != 0 {
 		t.Fatalf("still-dead source after SeedDown must stay silent, got events=%+v sent=%v", events, notifier.sent)
 	}
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(ctx)
 	if len(events) != 1 || events[0].State != "healthy" {
 		t.Fatalf("first reading after SeedDown should emit healthy, got %+v", events)
@@ -599,7 +608,7 @@ func TestSeedDownReportsRecoveryOnFirstReading(t *testing.T) {
 }
 
 func TestOnHealthHookFires(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 1
 	r, err := New(w, failing, nil, nil, nil, t.Logf)
@@ -610,7 +619,7 @@ func TestOnHealthHookFires(t *testing.T) {
 	r.OnHealth = func(hev health.Event) { events = append(events, hev) }
 	ctx := context.Background()
 	r.Tick(ctx) // failure 1 -> down
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(ctx) // success -> healthy
 	if len(events) != 2 || events[0].State != "down" || events[1].State != "healthy" {
 		t.Errorf("health hook events = %+v", events)
@@ -695,7 +704,7 @@ func TestDeliveryWithoutNotifierIsSkipped(t *testing.T) {
 
 // Health alerts are reported too, as "down" and "recovered".
 func TestHealthAlertsAreReported(t *testing.T) {
-	failing := &flakySource{fail: true}
+	failing := newFlakySource(true)
 	n := &errNotifier{err: errors.New("status 500")}
 	w := watchCfg(config.Trigger{Type: "pixel_change", Threshold: 10})
 	w.HealthAfter = 1
@@ -707,7 +716,7 @@ func TestHealthAlertsAreReported(t *testing.T) {
 	r.OnDelivery = func(d Delivery) { got = append(got, d) }
 	r.Tick(context.Background())
 	n.err = nil
-	failing.fail = false
+	failing.fail.Store(false)
 	r.Tick(context.Background())
 	if len(got) != 2 || got[0].Kind != "down" || got[0].OK || got[0].Err != "status 500" || got[1].Kind != "recovered" || !got[1].OK {
 		t.Errorf("reports = %+v", got)
@@ -800,4 +809,247 @@ func (c *countingSource) grabs() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.n
+}
+
+// steppedSource hands Run one poll at a time: each Grab says it is ready
+// on ready (so the poll before it is done, log lines and all) and then
+// fails with the error text the test sends on step, or returns a frame
+// for "".
+type steppedSource struct {
+	ready chan struct{}
+	step  chan string
+}
+
+func (s *steppedSource) Grab(ctx context.Context) (image.Image, error) {
+	select {
+	case s.ready <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case e := <-s.step:
+		if e != "" {
+			return nil, errors.New(e)
+		}
+		return flat(10, 10, 128), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+type failRig struct {
+	t      *testing.T
+	src    *steppedSource
+	clock  *fakeclock.Clock
+	logs   *logBook
+	primed bool // a Grab has said it is ready and waits for its step
+}
+
+// settle waits until the last poll is done.
+func (g *failRig) settle() {
+	g.t.Helper()
+	if g.primed {
+		return
+	}
+	select {
+	case <-g.src.ready:
+		g.primed = true
+	case <-time.After(5 * time.Second):
+		g.t.Fatalf("the watch didn't poll again in 5 s; log:\n%s", strings.Join(g.logs.all(), "\n"))
+	}
+}
+
+// poll runs one poll that fails with e ("" for one that reads).
+func (g *failRig) poll(e string, n int) {
+	g.t.Helper()
+	for i := 0; i < n; i++ {
+		g.settle()
+		g.src.step <- e
+		g.primed = false
+	}
+}
+
+// failLines is what the watch logged about failed polls so far: its own
+// lines, not the health tracker's down and recovered ones.
+func (g *failRig) failLines() []string {
+	g.t.Helper()
+	g.settle()
+	var out []string
+	for _, l := range g.logs.all() {
+		if strings.HasPrefix(l, "watch test-watch: grab: ") || strings.HasPrefix(l, "watch test-watch: still ") {
+			out = append(out, strings.TrimPrefix(l, "watch test-watch: "))
+		}
+	}
+	return out
+}
+
+// A camera that is down doesn't log a line per poll: the first failed
+// poll is logged, then a new error text, then at most one line every 10
+// minutes while it stays down. Coming back is still logged (the health
+// tracker's line), and a new spell of failures is logged at once. Going
+// down and coming back are reported as before.
+func TestADownCameraIsLoggedOnceAndThenEvery10Minutes(t *testing.T) {
+	w := watchCfg(config.Trigger{Type: "ocr_match", Pattern: "GO", Confirm: 1})
+	w.Interval = config.Duration(time.Millisecond)
+	w.HealthAfter = 3
+	g := &failRig{t: t, src: &steppedSource{ready: make(chan struct{}), step: make(chan string)},
+		clock: fakeclock.New(time.Date(2026, 11, 16, 3, 0, 0, 0, time.Local)), logs: &logBook{}}
+	r, err := New(w, g.src, &liveDisplay{text: "idle"}, nil, nil, g.logs.logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.clock = g.clock
+	var hmu sync.Mutex
+	var hevs []string
+	r.OnHealth = func(ev health.Event) {
+		hmu.Lock()
+		hevs = append(hevs, ev.State)
+		hmu.Unlock()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	want := func(step string, lines ...string) {
+		t.Helper()
+		if got := g.failLines(); !reflect.DeepEqual(got, lines) {
+			t.Fatalf("%s: logged\n%s\nwant\n%s", step, strings.Join(got, "\n"), strings.Join(lines, "\n"))
+		}
+	}
+
+	const refused = "connection refused"
+	g.poll(refused, 20)
+	want("20 failed polls", "grab: "+refused)
+	g.clock.Add(9 * time.Minute)
+	g.poll(refused, 5)
+	want("9 minutes down", "grab: "+refused)
+	g.clock.Add(time.Minute)
+	g.poll(refused, 5)
+	want("10 minutes down", "grab: "+refused, "still no frame after 10 min: grab: "+refused)
+	g.poll("i/o timeout", 5)
+	want("a new error", "grab: "+refused, "still no frame after 10 min: grab: "+refused, "grab: i/o timeout")
+	g.clock.Add(10 * time.Minute)
+	g.poll("i/o timeout", 3)
+	want("20 minutes down", "grab: "+refused, "still no frame after 10 min: grab: "+refused, "grab: i/o timeout",
+		"still no frame after 20 min: grab: i/o timeout")
+	g.poll("", 1)
+	g.settle()
+	if all := strings.Join(g.logs.all(), "\n"); strings.Count(all, "stream recovered") != 1 || strings.Count(all, "no reading for 3 consecutive polls: grab: "+refused) != 1 {
+		t.Errorf("the down and recovered lines:\n%s", all)
+	}
+	g.poll(refused, 2)
+	want("down again", "grab: "+refused, "still no frame after 10 min: grab: "+refused, "grab: i/o timeout",
+		"still no frame after 20 min: grab: i/o timeout", "grab: "+refused)
+	hmu.Lock()
+	defer hmu.Unlock()
+	if !reflect.DeepEqual(hevs, []string{"down", "healthy"}) {
+		t.Errorf("health events %v, want down and then healthy", hevs)
+	}
+}
+
+// A numeric watch's alert says what the threshold is and what was read,
+// apart: "value 64 crossed threshold: 64.0" read as if the threshold were
+// 64.0.
+func TestNumericAlertBodyNamesTheThreshold(t *testing.T) {
+	src := &fakeSource{imgs: []image.Image{flat(10, 10, 128)}}
+	notifier := &fakeNotifier{}
+	w := watchCfg(config.Trigger{Type: "numeric", Op: "gt", Threshold: 60, Confirm: 1})
+	w.Name = "flow-temp"
+	r, err := New(w, src, &fakeOCR{texts: []string{"55.0", "64.0"}}, notifier, nil, t.Logf)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := r.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"watchglass: flow-temp | flow-temp: value 64 crossed threshold 60 (read 64.0)"}; !reflect.DeepEqual(notifier.sent, want) {
+		t.Errorf("sent %q, want %q", notifier.sent, want)
+	}
+}
+
+// A camera that resets every connection fails each poll with the same
+// error but a new local port in it. failLog takes it for one error: the
+// first is logged, the rest wait for the 10-minute line. An error from
+// another camera address, or another error, is still new.
+func TestFailLogIgnoresTheLocalPort(t *testing.T) {
+	at := time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC)
+	var f failLog
+	logged := func(text string) bool {
+		at = at.Add(time.Second)
+		_, ok := f.failed(errors.New(text), at)
+		return ok
+	}
+	reset := func(local, remote string) string {
+		return `grab: Get "http://` + remote + `/snap.jpg": read tcp ` + local + "->" + remote + ": wsarecv: An existing connection was forcibly closed by the remote host."
+	}
+	if !logged(reset("127.0.0.1:57547", "127.0.0.1:9536")) {
+		t.Fatal("the first failure wasn't logged")
+	}
+	for _, local := range []string{"127.0.0.1:57548", "127.0.0.1:57549", "127.0.0.1:61000"} {
+		if logged(reset(local, "127.0.0.1:9536")) {
+			t.Errorf("a reset from local %s was logged again", local)
+		}
+	}
+	if !logged(reset("127.0.0.1:57550", "127.0.0.1:9537")) {
+		t.Error("a reset from another camera address wasn't logged")
+	}
+	if !logged("grab: read tcp [::1]:40001->[::1]:9537: read: connection reset by peer") {
+		t.Error("an IPv6 reset (another error) wasn't logged")
+	}
+	if logged("grab: read tcp [::1]:40002->[::1]:9537: read: connection reset by peer") {
+		t.Error("an IPv6 reset from a new local port was logged again")
+	}
+	if !logged("grab: dial tcp 127.0.0.1:9537: connect: connection refused") {
+		t.Error("a refused connection after the resets wasn't logged")
+	}
+	at = at.Add(failLogEvery)
+	line, ok := f.failed(errors.New("grab: dial tcp 127.0.0.1:9537: connect: connection refused"), at)
+	if !ok || !strings.HasPrefix(line, "still no frame after 10 min: ") {
+		t.Errorf("after 10 min: %q %v", line, ok)
+	}
+}
+
+// ffmpeg puts its own memory address in each log line it writes, "[rtsp @
+// 0x55d0c0a1b2c0]", and every run has another one. A camera that fails the
+// same way each poll is one error to failLog: the first is logged, the
+// rest wait for the 10-minute line. Another ffmpeg error is still new.
+func TestFailLogIgnoresFFmpegAddresses(t *testing.T) {
+	at := time.Date(2026, 11, 22, 3, 0, 0, 0, time.UTC)
+	var f failLog
+	logged := func(text string) bool {
+		at = at.Add(30 * time.Second)
+		_, ok := f.failed(errors.New(text), at)
+		return ok
+	}
+	invalid := func(addr string) string {
+		return "grab: ffmpeg: exit status 183: [rtsp @ " + addr + "] Invalid data found when processing input"
+	}
+	if !logged(invalid("0x55d0c0a1b2c0")) {
+		t.Fatal("the first failure wasn't logged")
+	}
+	for _, addr := range []string{"0x5581e3c4d2c0", "0x55aa01b2c3d0", "000001d2c3b4a5c0"} {
+		if logged(invalid(addr)) {
+			t.Errorf("the same ffmpeg error with address %s was logged again", addr)
+		}
+	}
+	denied := func(dev, in string) string {
+		return "grab: ffmpeg: exit status 243: [video4linux2,v4l2 @ " + dev + "] Cannot open video device /dev/video0: Permission denied\n[in#0 @ " + in + "] Error opening input: Permission denied"
+	}
+	if !logged(denied("0x5a63b5035a00", "0x5a63b50870c0")) {
+		t.Error("another ffmpeg error wasn't logged")
+	}
+	if logged(denied("0x6b74c6146b00", "0x6b74c61981d0")) {
+		t.Error("the same permission error with new addresses was logged again")
+	}
+	if got, want := errKey(invalid("0x55d0c0a1b2c0")), "grab: ffmpeg: exit status 183: [rtsp @ ] Invalid data found when processing input"; got != want {
+		t.Errorf("errKey = %q, want %q", got, want)
+	}
 }

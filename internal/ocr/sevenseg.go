@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,13 +44,19 @@ func (s *SevenSeg) RecognizeWords(ctx context.Context, img image.Image) (string,
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
-	best := s.read(img)
-	if len(best.glyphs) == 0 {
-		return "", nil, nil
+	text, words := s.read(img).text()
+	return text, words, nil
+}
+
+// text is the reading as RecognizeWords returns it: nothing when no glyph
+// was read.
+func (r reading) text() (string, []Word) {
+	if len(r.glyphs) == 0 {
+		return "", nil
 	}
 	var text strings.Builder
-	words := make([]Word, 0, len(best.glyphs))
-	for _, gl := range best.glyphs {
+	words := make([]Word, 0, len(r.glyphs))
+	for _, gl := range r.glyphs {
 		ch := gl.ch
 		if gl.unsure() {
 			// The text, which a watch acts on and the pages show, says
@@ -60,15 +67,17 @@ func (s *SevenSeg) RecognizeWords(ctx context.Context, img image.Image) (string,
 		text.WriteByte(ch)
 		words = append(words, Word{Text: string(gl.ch), Conf: gl.conf})
 	}
-	return text.String(), words, nil
+	return text.String(), words
 }
 
 // HasUnsureDigit reports whether a '?' in text, as RecognizeWords returned
 // it with words, is a digit the decoder saw and wasn't sure of (its Word
 // holds the digit) rather than a glyph that spells no digit at all. A
 // pattern written to catch a '?' means the second kind: the "E" of a
-// boiler's E4, a washer's End. False for any other engine's words, which
-// don't line up with the text glyph by glyph.
+// boiler's E4, a washer's End. A point the display must have and no
+// threshold showed (its Word is ".") counts as the first kind: 22?0 is a
+// number read without its point, not a code. False for any other engine's
+// words, which don't line up with the text glyph by glyph.
 func HasUnsureDigit(text string, words []Word) bool {
 	if len(words) != len(text) {
 		return false
@@ -81,11 +90,37 @@ func HasUnsureDigit(text string, words []Word) bool {
 	return false
 }
 
+// MissedPoints marks the '?' in text, as RecognizeWords returned it with
+// words, that stand where the decoder missed a decimal point (its Word is
+// "."): a string as long as text with '.' at each of them and ' '
+// elsewhere, or "" when there is none. The pages title those as a point
+// not seen rather than a digit not read.
+func MissedPoints(text string, words []Word) string {
+	if len(words) != len(text) {
+		return ""
+	}
+	mask := []byte(strings.Repeat(" ", len(text)))
+	found := false
+	for i, w := range words {
+		if text[i] == '?' && w.Text == "." {
+			mask[i], found = '.', true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return string(mask)
+}
+
 // unsure reports whether the glyph is a digit or letter read below
 // UnsureDigit that may be another glyph (alt), which the text gives as
 // '?'. The same line for both: a 6 whose top bar is half lit may be a b,
-// and a b whose top is half lit may be a 6, so neither is read.
+// and a b whose top is half lit may be a 6, so neither is read. A doubtful
+// point (missedPoints) is unsure too.
 func (g glyph) unsure() bool {
+	if g.doubt {
+		return true
+	}
 	if g.letter() {
 		// A letter is read only above the line, whatever flipping its
 		// weakest segment would spell: a digit with a bar missed looks
@@ -117,6 +152,7 @@ func readCrop(g grayImg) reading {
 		return reading{} // uniform (or empty) crop: nothing lit
 	}
 	best := readGray(g, thr, primary, frameCut{})
+	tail, lost := best.tail, best.lost
 	// A box drawn round the housing is read as if drawn on the window:
 	// the housing's own brightness would set the thresholds otherwise. The
 	// crop as drawn is read too, and the better reading wins: the ground
@@ -129,11 +165,14 @@ func readCrop(g grayImg) reading {
 		if thr, primary, ok := thresholdLevels(gw); ok {
 			if r := readGray(gw, thr, primary, cut); len(r.glyphs) > 0 && !dashesLose(r, best) && (r.score >= best.score || len(best.glyphs) == 0) {
 				r.offset(win.Min)
-				best = r
+				best, tail, lost = r, r.tail, r.lost
 			}
 		}
 	}
-	return withCutEdges(g, readSpans(g, withFlatLight(g, best)))
+	best = withTailPiece(withCutEdges(g, readSpans(g, withFlatLight(g, best))), g.w)
+	best = withEdgeJoined(keepLost(keepTail(best, tail), lost), g.w)
+	best.scale = max(1, g.scale)
+	return best
 }
 
 // readGray reads one gray crop; cut says which of its edges findWindow cut
@@ -428,6 +467,13 @@ type grayImg struct {
 	// letters: read with the letter table on (SevenSeg.Letters). Carried
 	// by every crop cut or made from this one, into its bitmaps.
 	letters bool
+	// flat: this is the flattened crop withFlatLight reads (see
+	// supersetGhost). Not carried into crops cut from it.
+	flat bool
+	// scale: the crop is the camera's picture enlarged this many times
+	// (enlarge), 0 or 1 when it is not. Carried by every crop cut or made
+	// from this one.
+	scale int
 }
 
 func toGray(img image.Image) grayImg {
@@ -543,6 +589,9 @@ type bitmap struct {
 	// letters: the crop's (grayImg.letters); classify reads the letter
 	// table when it is set.
 	letters bool
+	// flat: binarized from the flattened crop (grayImg.flat); set by
+	// readAt for dropEdgeStrips.
+	flat bool
 }
 
 func (m *bitmap) at(x, y int) bool {
@@ -553,13 +602,15 @@ func (m *bitmap) at(x, y int) bool {
 // polls: two crops' worth of buffers a poll would otherwise allocate six
 // times over. Buffers are sized for the widest de-sheared bitmap.
 type work struct {
-	bufs   [3][]bool
-	seen   []bool
-	stack  []int
-	lit    []int32
-	counts []int
-	shifts []int
-	runs   []int
+	bufs  [3][]bool
+	seen  []bool
+	stack []int
+	// litX and litY are the lit pixels' columns and rows, in row order
+	// (shearEstimate).
+	litX, litY []int32
+	counts     []int
+	shifts     []int
+	runs       []int
 	// erased is what eraseBlob took out of the bitmap being read (a strip
 	// of housing, a rim, frame debris), in its coordinates; readAt clears
 	// it for each bitmap. A letter standing against one reads '?' (see
@@ -635,6 +686,25 @@ type reading struct {
 	// digit or a letter (see dashesLose): a threshold that erodes the
 	// digits to their top bars reads them as dashes.
 	dashes bool
+	// scale is how many times the crop read was enlarged from the
+	// picture (grayImg.scale), set by readCrop: digitHeight divides by
+	// it.
+	scale int
+	// tail is the ink of the cell another threshold level read after
+	// the reading's last digit, where it read nothing (withTailCell);
+	// readCrop keeps its '?' through the readings that replace this one
+	// (keepTail). Empty when there is none.
+	tail image.Rectangle
+	// lost is the ink of the digits another threshold level read surely
+	// where this reading has nothing (lostElsewhere); readCrop puts a '?'
+	// in for each one the second opinions didn't fill (keepLost).
+	lost []image.Rectangle
+	// lean is the shear readAt read this level at (0: upright). A glyph's
+	// cell (x0, x1) and x are in that level's de-sheared columns, so two
+	// levels read at different leans have different columns; cropH is the
+	// crop's height, for mapping a glyph's ink into them (inColumns).
+	lean  float64
+	cropH int
 }
 
 // dashesLose reports whether reading r, a row of dashes, gives way to
@@ -669,6 +739,24 @@ type glyph struct {
 	// ink is the glyph's own ink (its cluster, or its dot or dots), in the
 	// crop's coordinates once readAt and read have mapped it back (toCrop).
 	ink image.Rectangle
+	// leftBars: a '?' read from a digit's left-hand bars standing alone
+	// (cell.leftBars), as a cut digit or an L's side bars are (footOfL).
+	leftBars bool
+	// doubt: a decimal point the display must have there, which no
+	// threshold showed (missedPoints). The text has '?' for it, so no
+	// watch reads the number without its point; its Word keeps the '.'.
+	doubt bool
+	// doubted: a '?' doubtElsewhere made of a weak last digit that another
+	// threshold level saw as something else (weakWhereUnread).
+	doubted bool
+	// oneBar: a '?' readCells made of a lone bar the probes spelled as
+	// another digit (a "1" or a 7, see readCells). Its bars are all there,
+	// so it is no evidence of ghosts (ghostEvidence).
+	oneBar bool
+	// twoDots: a "1" whose ink is two marks one above the other, a gap at
+	// least as tall as either between them, as a colon's dots are (see
+	// colonAsOne).
+	twoDots bool
 }
 
 // digit reports whether the glyph is a cell (a digit, '-' or '?') rather
@@ -734,12 +822,13 @@ func (d *decoder) readLevels(bright bool) reading {
 	for i := 1; i < n; i++ {
 		r := d.readAt(level(i), bright)
 		levels = append(levels, r)
-		cur = pick(cur, r)
+		cur = pickIn(d.g, cur, r)
 	}
 	if d.g.letters {
 		cur = toplessConfirmed(cur, levels)
 	}
-	return withMissedPoint(cur, levels)
+	cur = lostElsewhere(doubtElsewhere(sureElsewhere(oneElsewhere(cur, levels), levels, d.g.w), levels), levels)
+	return withTailCell(withMissedPoint(cur, levels), levels, d.g.w)
 }
 
 // toplessConfirmed turns a b, y or U into '?' unless the reading holds
@@ -817,7 +906,7 @@ func topless(ch byte) bool { return ch == 'b' || ch == 'y' || ch == 'U' }
 // passed over.
 func withMissedPoint(cur reading, levels []reading) reading {
 	for _, g := range cur.glyphs {
-		if !g.digit() {
+		if !g.digit() && !g.doubt {
 			return cur // a point or colon is already there
 		}
 	}
@@ -825,33 +914,115 @@ func withMissedPoint(cur reading, levels []reading) reading {
 		var p glyph
 		n := 0
 		for _, g := range r.glyphs {
-			if !g.digit() {
+			if !g.digit() && !g.doubt {
 				p, n = g, n+1
 			}
 		}
 		if n != 1 || p.ch != '.' {
 			continue
 		}
-		at := -1 // index of the first glyph after the point
+		// The point's centre in cur's columns. The level that saw it may
+		// have been read at another lean (readAt measures each level on
+		// its own when the first showed none), and at a digit's foot that
+		// moves it by several pixels: a slanted 4.7's point, touching the
+		// 4, landed inside the 4's cell and 4.7 read 47.
+		px := p.x
+		if r.lean != cur.lean {
+			px = inColumns(p.ink, cur.lean, cur.cropH)
+		}
+		// The glyphs either side of it. A doubtful point there
+		// (missedPoints) is this one, which the level saw.
+		before, after := -1, -1
 		for i, g := range cur.glyphs {
-			if g.x >= p.x {
-				at = i
-				break
+			switch {
+			case g.doubt:
+			case g.x < px:
+				before = i
+			case after < 0:
+				after = i
 			}
 		}
 		// Only between two numerals: a point after a minus sign or a
 		// '?' is no number's point (-1 is not -.1).
-		if at < 1 || !cur.glyphs[at-1].numeral() || !cur.glyphs[at].numeral() {
+		if before < 0 || after < 0 || !cur.glyphs[before].numeral() || !cur.glyphs[after].numeral() {
+			continue
+		}
+		// The point stands in the gap between the two numerals' cells,
+		// not inside either: a level that fell apart can leave a piece of
+		// a digit's own bottom bar standing alone like a point.
+		b, a := cur.glyphs[before], cur.glyphs[after]
+		at := px
+		b0, b1, a0, a1 := float64(b.x0), float64(b.x1), float64(a.x0), float64(a.x1)
+		if cur.lean == 0 && r.lean != 0 {
+			// cur was read upright and the level measured a slant. cur's
+			// cells are then as wide as the slant, and a point run into
+			// its digit's foot stands inside the cell: the big point of a
+			// 123.4 leaning right went missing (1234). So the point is
+			// judged in the level's own columns, against the two
+			// numerals' ink put in them. (The other way round, cur's
+			// cells are already in the columns of a lean: cur's.)
+			at = p.x
+			b0, b1 = inkColumns(b.ink, r.lean, cur.cropH)
+			a0, a1 = inkColumns(a.ink, r.lean, cur.cropH)
+		}
+		if at < b1-0.2*(b1-b0) || at > a0+0.2*(a1-a0) {
 			continue
 		}
 		p.conf = math.Min(p.conf, missedPointConf)
+		// It goes into cur, so it takes cur's columns.
+		shift := int(math.Round(px - p.x))
+		p.x, p.x0, p.x1 = px, p.x0+shift, p.x1+shift
 		glyphs := make([]glyph, 0, len(cur.glyphs)+1)
-		glyphs = append(glyphs, cur.glyphs[:at]...)
+		glyphs = append(glyphs, cur.glyphs[:before+1]...)
 		glyphs = append(glyphs, p)
-		cur.glyphs = append(glyphs, cur.glyphs[at:]...)
+		for _, g := range cur.glyphs[before+1 : after] {
+			if g.doubt {
+				cur.score += doubtCost // the point it stood for is found
+			}
+		}
+		cur.glyphs = append(glyphs, cur.glyphs[after:]...)
 		return cur
 	}
 	return cur
+}
+
+// inColumns is the centre of b, a rectangle in the crop's own coordinates,
+// in the de-sheared columns of a level read at lean s, h being the crop's
+// height: deshear moves row y right by its shift less the smallest shift,
+// and this takes the shift of b's middle row.
+func inColumns(b image.Rectangle, s float64, h int) float64 {
+	cx := float64(b.Min.X+b.Max.X-1) / 2
+	if s == 0 {
+		return cx
+	}
+	s = math.Max(-shearMax, math.Min(shearMax, s)) // as deshear clamps it
+	yc := h / 2
+	shift := func(y int) int { return int(math.Round(s * float64(y-yc))) }
+	minS := min(0, shift(0), shift(h-1))
+	return cx + float64(shift((b.Min.Y+b.Max.Y-1)/2)-minS)
+}
+
+// inkColumns is the first and last column, in the de-sheared columns of a
+// level read at lean s (h the crop's height), of a glyph slanted by s
+// whose ink in the crop's own coordinates is b: the inverse of toCrop,
+// which widens a glyph's box by its slant to cover every row of it. A box
+// narrower than its slant (a piece, not a glyph) gives its centre column
+// for both.
+func inkColumns(b image.Rectangle, s float64, h int) (x0, x1 float64) {
+	if s == 0 {
+		return float64(b.Min.X), float64(b.Max.X - 1)
+	}
+	s = math.Max(-shearMax, math.Min(shearMax, s)) // as deshear clamps it
+	yc := h / 2
+	shift := func(y int) int { return int(math.Round(s * float64(y-yc))) }
+	minS := min(0, shift(0), shift(h-1))
+	top, foot := shift(b.Min.Y), shift(b.Max.Y-1)
+	l, r := b.Min.X+max(top, foot)-minS, b.Max.X-1+min(top, foot)-minS
+	if r < l {
+		c := inColumns(b, s, h)
+		return c, c
+	}
+	return float64(l), float64(r)
 }
 
 // pick chooses between the readings at two thresholds of one polarity.
@@ -859,15 +1030,26 @@ func withMissedPoint(cur reading, levels []reading) reading {
 // otherwise whichever scores better: a dim digit shows only at the loose
 // threshold and adds to its score, a bar eroded by the tight threshold
 // costs confidence there. Ties go to the tight reading, which keeps ghost
-// decimal points out.
+// decimal points out. Scores add up glyph by glyph, so a reading that found
+// more glyphs than there are can outscore the right one: a colon read as a
+// 1 (colonAsOne) or a digit broken into pieces (breaksDigit) loses whatever
+// it scores.
 func pick(loose, tight reading) reading {
 	switch {
 	case dashesLose(tight, loose):
 		return loose
 	case dashesLose(loose, tight):
 		return tight
+	case colonAsOne(tight, loose):
+		return lettersAgree(loose, tight)
+	case colonAsOne(loose, tight):
+		return lettersAgree(tight, loose)
 	}
-	if ghostEvidence(loose, tight) || tight.score >= loose.score {
+	broken := breaksDigit(tight, loose)
+	if broken && unlitDark(loose) {
+		return lettersAgree(loose, tight)
+	}
+	if ghostEvidence(loose, tight) || !broken && tight.score >= loose.score {
 		return lettersAgree(tight, loose)
 	}
 	return lettersAgree(loose, tight)
@@ -938,7 +1120,7 @@ func ghostEvidence(loose, tight reading) bool {
 			continue
 		}
 		for _, l := range loose.glyphs {
-			if l.digit() && (l.ch == '8' || l.ch == '?') && l.ch != t.ch && overlapX(l, t) {
+			if l.digit() && (l.ch == '8' || l.ch == '?' && !l.oneBar) && l.ch != t.ch && overlapX(l, t) {
 				return true
 			}
 		}
@@ -970,6 +1152,7 @@ func (d *decoder) readAt(level int, bright bool) reading {
 	blobs := dropFrameDebris(m, components(m, d.wk), d.cut, d.wk)
 	blobs = dropBezels(m, blobs, d.wk)
 	blobs = dropRims(m, blobs, d.wk)
+	m.flat = d.g.flat // dropEdgeStrips keeps a strip with a digit's top in it there
 	blobs = dropEdgeStrips(m, blobs, d.wk)
 	s, first := d.shear[p], !d.sheared[p]
 	if first {
@@ -988,6 +1171,7 @@ func (d *decoder) readAt(level int, bright bool) reading {
 	}
 	r := decodeBitmap(m, blobs, d.wk)
 	r.dark = !bright
+	r.lean, r.cropH = s, d.g.h
 	if s != 0 {
 		r.toCrop(s, d.g.w, d.g.h)
 	}
@@ -1047,6 +1231,12 @@ func (r *reading) offset(p image.Point) {
 	}
 	for i := range r.bars {
 		r.bars[i] = r.bars[i].Add(p)
+	}
+	if !r.tail.Empty() {
+		r.tail = r.tail.Add(p)
+	}
+	for i := range r.lost {
+		r.lost[i] = r.lost[i].Add(p)
 	}
 }
 
@@ -1168,7 +1358,7 @@ func findWindow(g grayImg, thr []int) (win image.Rectangle, cut frameCut) {
 
 // sub is the part of g inside r, copied.
 func (g grayImg) sub(r image.Rectangle) grayImg {
-	out := grayImg{w: r.Dx(), h: r.Dy(), pix: make([]uint8, r.Dx()*r.Dy()), letters: g.letters}
+	out := grayImg{w: r.Dx(), h: r.Dy(), pix: make([]uint8, r.Dx()*r.Dy()), letters: g.letters, scale: g.scale}
 	for y := 0; y < out.h; y++ {
 		copy(out.pix[y*out.w:(y+1)*out.w], g.pix[(r.Min.Y+y)*g.w+r.Min.X:])
 	}
@@ -1490,14 +1680,20 @@ func dropLines(m bitmap, blobs []blob, inkH int, wk *work) []blob {
 // buys a clear gain over upright, so hexagonal bar ends and noise never
 // nudge a straight display.
 func shearEstimate(m bitmap, wk *work) float64 {
-	lit := wk.lit[:0]
-	for i, on := range m.on {
-		if on {
-			lit = append(lit, int32(i))
+	// The lit pixels' columns and rows, row by row: the pixels of rows
+	// ylo..yhi are then one run of them, found by a binary search, and no
+	// pass divides an index by the width.
+	lx, ly := wk.litX[:0], wk.litY[:0]
+	for y := 0; y < m.h; y++ {
+		for x, on := range m.on[y*m.w : (y+1)*m.w] {
+			if on {
+				lx = append(lx, int32(x))
+				ly = append(ly, int32(y))
+			}
 		}
 	}
-	wk.lit = lit
-	if len(lit) < 2 {
+	wk.litX, wk.litY = lx, ly
+	if len(lx) < 2 {
 		return 0
 	}
 	span := int(math.Ceil(shearMax*float64(m.h))) + 1
@@ -1509,9 +1705,16 @@ func shearEstimate(m bitmap, wk *work) float64 {
 	}
 	counts, shifts := wk.counts[:m.w+2*span], wk.shifts[:m.h]
 	yc := m.h / 2
+	// rowStart is the index of the first lit pixel on row y or below.
+	rowStart := func(y int) int {
+		i, _ := slices.BinarySearch(ly, int32(y))
+		return i
+	}
 	// The coarse search runs on a sample of the ink; the peak is broad.
 	// Only rows ylo..yhi count, so the same search can run on half the
-	// ink at a time.
+	// ink at a time. The sample is every step-th lit pixel of the whole
+	// crop, whichever rows count, so a half sees the same pixels of it as
+	// the whole does.
 	sharp := func(s float64, step, ylo, yhi int) float64 {
 		clear(counts)
 		for y := range shifts {
@@ -1519,12 +1722,12 @@ func shearEstimate(m bitmap, wk *work) float64 {
 			// ±span; the clamp says so to the indexing below.
 			shifts[y] = min(2*span, max(0, int(math.Round(s*float64(y-yc)))+span))
 		}
-		for i := 0; i < len(lit); i += step {
-			idx := int(lit[i])
-			if y := idx / m.w; y < ylo || y > yhi {
-				continue
-			}
-			counts[idx%m.w+shifts[idx/m.w]]++
+		i0, i1 := rowStart(ylo), rowStart(yhi+1)
+		if r := i0 % step; r != 0 {
+			i0 += step - r
+		}
+		for i := i0; i < i1; i += step {
+			counts[int(lx[i])+shifts[ly[i]]]++
 		}
 		var sum float64
 		for _, c := range counts {
@@ -1533,7 +1736,7 @@ func shearEstimate(m bitmap, wk *work) float64 {
 		return sum
 	}
 	best := func(ylo, yhi int) float64 {
-		step := max(1, len(lit)/20000)
+		step := max(1, len(lx)/20000)
 		base := sharp(0, step, ylo, yhi)
 		bestS, bestV := 0.0, base
 		for s := -shearMax; s <= shearMax+1e-9; s += shearStep {
@@ -1640,9 +1843,10 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if len(bars) == 0 {
 		return reading{}
 	}
-	clusters := splitPairs(m, clusterBars(m, bars, inkH))
-	clusters, units := splitStacked(m, clusters, bars, inkH, wk)
-	clusters, points = attachDots(m, clusters, points, leaning)
+	clustered, apart, joined := clusterBars(m, bars, points, inkTop, inkH)
+	clusters := splitPairs(m, clustered)
+	clusters, units, unread := splitStacked(m, clusters, bars, points, inkH, wk)
+	clusters, points = attachDots(m, clusters, points, apart, leaning)
 	stroke := strokeEstimate(m, clusters, inkH, wk)
 	clusters = dropSpecks(m, clusters, bars, stroke, wk)
 	clusters, split := splitAttachedDots(m, clusters, stroke, inkH)
@@ -1652,7 +1856,17 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	if cells == nil {
 		return reading{}
 	}
+	for i := range cells {
+		for _, u := range unread {
+			// The cell laid out as a 1 that holds a sign splitStacked
+			// couldn't take off.
+			if c := cells[i].c; !cells[i].wide && c.x0 <= u.x0 && u.x1 <= c.x1 && c.y0 <= u.y0 && u.y1 <= c.y1 {
+				cells[i].unread = true
+			}
+		}
+	}
 	points = append(points, blurredPoints(cells, inkH)...)
+	marks := slices.Clone(points) // every mark, before pointsOnRow keeps the row's
 	points, cutPoints := pointsOnRow(points, cells, stroke, rowH, m.h)
 	r := readCells(m, cells, stroke, rowH, wk.erased)
 	if len(r.glyphs) == 0 {
@@ -1680,12 +1894,25 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 	for _, p := range cutPoints {
 		r.cutPoints = append(r.cutPoints, p.rect())
 	}
+	foot := 0 // the digits' baseline: the row under the lowest numeral
+	for _, g := range r.glyphs {
+		if g.numeral() {
+			foot = max(foot, g.ink.Max.Y)
+		}
+	}
 	for _, p := range points {
 		g := separator('.', p, rowH)
 		if cutPoint(p, m.h) {
 			if p.x1 >= m.w-1 {
 				// In the box's bottom corner, after the last digit: the
 				// frame round the display ("12:25" read 12:25.).
+				continue
+			}
+			if p.y0 > foot+max(1, stroke/2) {
+				// Under the row, clear of the digits' feet: what the box
+				// cut there is no point standing on their baseline (the
+				// edge of an odometer's window, blurred by a camera's
+				// sub-stream, read 105616 as 105.616).
 				continue
 			}
 			g.conf = math.Min(g.conf, missedPointConf)
@@ -1696,7 +1923,17 @@ func decodeBitmap(m bitmap, blobs []blob, wk *work) reading {
 		r.glyphs = append(r.glyphs, separator(':', c, rowH))
 	}
 	sort.SliceStable(r.glyphs, func(i, j int) bool { return r.glyphs[i].x < r.glyphs[j].x })
-	dropLoneColons(&r, m.letters && cutColon(colons, m.w))
+	// With the letter table off too, a colon on the box's right edge after
+	// the digits is what the box left of a digit: the two left bars of a
+	// small 0 cut down the middle stack like a colon's dots, and 2580 read
+	// a confident 258.
+	dropLoneColons(&r, cutColon(colons, m.w))
+	twoPoints(&r)
+	if m.letters {
+		footOfL(&r, stroke)
+	}
+	missedPoints(&r, m, stroke, joined)
+	endsAfterPoint(&r, marks, points, rowH)
 	return r
 }
 
@@ -1913,7 +2150,18 @@ func splitBlobs(blobs []blob, inkTop, inkH, minArea, cropH int, letters bool) (b
 		// like it below or above; alone it goes back to the bars.
 		open := !solid && float64(b.area) >= colonOpenFill*float64(b.w()*b.h()) &&
 			((small && squarish) || colonDot) && long <= colonDotAspect*short
-		if letters && !small && flatMark(b) && !cut {
+		if !small && float64(b.area) >= commaSolidFrac*float64(b.w()*b.h()) && float64(b.w()) <= dotMaxFrac*fInk && b.h() <= 3*b.w() && commaShape(blobs, b, inkTop, inkH) {
+			// A decimal comma, a point with a tail under the row: at a
+			// strict Binarize level it is taller than a point, fell to the
+			// bars and out as a fragment, and 0000,00 read a confident
+			// 000000. Its head is the point; the tail runs under the row,
+			// where no point stands (pointsOnRow).
+			head := b
+			head.y1 = min(b.y1, b.y0+b.w()-1)
+			marks = append(marks, head)
+			big = append(big, false)
+			loose = append(loose, false)
+		} else if letters && !small && flatMark(b) && !cut {
 			// The foot of an L is no point (see sevenseg_letters.go).
 			bars = append(bars, b)
 		} else if (solid && ((small && squarish) || cut || colonDot)) || open {
@@ -2148,7 +2396,14 @@ func leanPair(up, down blob) bool {
 // digit fell apart into a "3" and a "?"), but the vertical bar runs on
 // above or below it: two digits' facing sides are lit on about the same
 // rows, a bar's end and the bar beside it are not.
-func clusterBars(m bitmap, bars []blob, inkH int) []blob {
+//
+// A decimal point between them keeps them apart too (pointApart), and the
+// points that did are returned (apart): attachDots leaves them out of the
+// glyph whose columns they fall in. A point run into the foot of the
+// digit before it stays in that digit's ink, so the column where the next
+// digit starts is returned instead (joined): the display has a point
+// there that no glyph shows, which missedPoints marks.
+func clusterBars(m bitmap, bars, points []blob, inkTop, inkH int) (_, apart []blob, joined []int) {
 	sort.Slice(bars, func(i, j int) bool { return bars[i].x0 < bars[j].x0 })
 	join := max(1, int(math.Round(barJoinFrac*float64(inkH))))
 	side := sideBySideFrac * float64(inkH)
@@ -2258,7 +2513,18 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 	}
 	for _, b := range bars {
 		n := len(clusters)
-		if n > 0 && (b.x0 <= clusters[n-1].x1 || (b.x0 <= clusters[n-1].x1+join && !facing(b) && !above(b) && !tooWide(b))) {
+		sliver := n > 0 && b.x0 > clusters[n-1].x1 && b.x0 <= clusters[n-1].x1+join && !facing(b) && !above(b) && !tooWide(b)
+		if sliver {
+			if p, ok := pointApart(m, last, b, points, join, inkTop, inkH); ok {
+				sliver = false
+				if p != (blob{}) {
+					apart = append(apart, p)
+				} else {
+					joined = append(joined, b.x0)
+				}
+			}
+		}
+		if n > 0 && (b.x0 <= clusters[n-1].x1 || sliver) {
 			clusters[n-1] = clusters[n-1].merge(b)
 			last = append(last, b)
 		} else {
@@ -2266,7 +2532,7 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 			last = append(last[:0], b)
 		}
 	}
-	return clusters
+	return clusters, apart, joined
 }
 
 // attachDots folds a "dot" inside a glyph's own columns back into that
@@ -2278,7 +2544,10 @@ func clusterBars(m bitmap, bars []blob, inkH int) []blob {
 // it stands inside its columns too: its top leans out over the point. Then
 // a dot past all of the digit's ink in the dot's own rows is the point; a
 // bar of the digit has its ink on both sides, or none.
-func attachDots(m bitmap, clusters, dots []blob, leaning bool) (_, points []blob) {
+//
+// A dot that kept two clusters apart (apart, see pointApart) is a point
+// wherever it stands: a slanted 1's top leans out over its own point.
+func attachDots(m bitmap, clusters, dots, apart []blob, leaning bool) (_, points []blob) {
 	// after reports whether, in d's rows and c's columns, there is ink to
 	// the left of d and none to its right.
 	after := func(c, d blob) bool {
@@ -2298,6 +2567,10 @@ func attachDots(m bitmap, clusters, dots []blob, leaning bool) (_, points []blob
 	}
 	for _, d := range dots {
 		attached := false
+		if slices.Contains(apart, d) {
+			points = append(points, d)
+			continue
+		}
 		for i, c := range clusters {
 			if d.cx() >= float64(c.x0) && d.cx() <= float64(c.x1) && !(leaning && after(c, d)) {
 				clusters[i] = c.merge(d)
@@ -2447,7 +2720,7 @@ type cell struct {
 	sizeRef    float64 // the height its width is judged against (see sizeRef)
 	small      bool    // a small digit after the point or a clock's minutes (see smallAfterPoint)
 	absorbed   bool    // a piece of such a small digit, merged into its cell
-	unread     bool    // a small digit with another one in pieces merged in: read as '?'
+	unread     bool    // a small digit with another one in pieces merged in, or a sign over a digit after the point (splitStacked): read as '?'
 	lower      bool    // a lower-case letter, probed over the row's height (see lowerCase)
 }
 
@@ -2481,7 +2754,7 @@ func layoutCells(m bitmap, clusters, points, colons, promoted []blob, stroke, in
 			continue
 		}
 		if full {
-			k.sizeRef = sizeRef(m, c, fInk, stroke, reach)
+			k.sizeRef = sizeRef(m, c, inkTop, inkH, stroke, reach)
 		}
 		k.wide = float64(c.w()) >= wideCellFrac*k.sizeRef
 		k.tall = float64(c.h()) >= tallCellFrac*fInk
@@ -2618,7 +2891,25 @@ func layoutCells(m bitmap, clusters, points, colons, promoted []blob, stroke, in
 							prev = -1 // something stands between: not the digit before
 						}
 					}
-					if prev >= 0 && float64(k.c.x0-prev-1) < scale*(gap+oneShiftFrac*float64(maxWide-k.c.w())) {
+					// For bars on the box's right edge (or half a
+					// stroke from it), a decimal point between the
+					// digit and them is the glyph before them: a digit
+					// the box cut after a point (45.0 cut into the 0
+					// read 45.1) starts the usual gap after the point,
+					// a "1" most of a digit's width further on. Not a
+					// colon: a clock's 1 stands close after one (45:16).
+					g := gap
+					if prev >= 0 && k.c.x1 >= m.w-1-max(2, stroke/2) {
+						for _, mk := range points {
+							if mk.x0 > prev && mk.x1 < k.c.x0 {
+								prev = max(prev, mk.x1)
+								// No pair of full-size digits to measure
+								// the gap on (a 4 is shorter): a stroke.
+								g = max(g, float64(stroke))
+							}
+						}
+					}
+					if prev >= 0 && float64(k.c.x0-prev-1) < scale*(g+oneShiftFrac*float64(maxWide-k.c.w())) {
 						k.leftBars = true
 						k.fragment = k.fragment || windowEdge(k.c, o, clusters, gap)
 					}
@@ -2842,6 +3133,9 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			alt   byte
 			bits  uint8
 			blank bool
+			// oneBar: a lone bar the probes spelled as another digit
+			// (below), read '?' and scored as that digit.
+			oneBar bool
 		)
 		if nb, ok := sticksOut(k, cells); k.wide && k.tall && ok {
 			// More than a digit's ink: a unit sign or a mark on the glass
@@ -2876,6 +3170,22 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 			ch, conf = '?', unsureConf
 		} else {
 			ch, conf, alt, bits, blank = classify(m, k, stroke, minRun)
+			if k.tall && ch >= '0' && ch <= '9' && ch != '1' && loneBar(m, k.c, stroke) && !inkBesideCluster(m, k, stroke) {
+				// One bar from top to foot, with nothing else in its cell,
+				// is a "1", or a 7 whose top bar a slant and blur ran into
+				// its side bar: any other bar a probe finds lit is the
+				// bar's own ink, and the probes can't tell the two apart.
+				// On a slanted display the top of a leaning 1 reaches into
+				// the top bar's probes when the cell is narrower than a
+				// full-size digit's or laid out as one with no left side:
+				// the tenths of 17.1 at 60 px read 7, and a bold leading 1
+				// read 789 for 10.0; read 1, a slanted 7.1 read 1.1. It
+				// reads '?', scored as the digit the probes spelled, so the
+				// threshold levels are weighed as before: scored as a '?',
+				// it lost to a level that didn't see the tenths at all,
+				// and 7.1 read 7.
+				ch, conf, alt, oneBar = '?', min(conf, unsureConf), 0, true
+			}
 			letterFits := func() bool {
 				return !k.small && (k.lower || k.tall && float64(k.c.h()) >= letterTallFrac*rowH) && !onEdge(m, k.c) && !besideBand(m, k, cells, max(stroke, int(bandReachFrac*rowH)), erased)
 			}
@@ -2911,8 +3221,9 @@ func readCells(m bitmap, cells []cell, stroke int, rowH float64, erased []image.
 		if blank {
 			continue
 		}
-		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect()})
-		if ch == '?' {
+		r.glyphs = append(r.glyphs, glyph{ch: ch, conf: conf, alt: alt, bits: bits, x0: k.x0, x1: k.x1, x: k.centre, ink: k.c.rect(), leftBars: ch == '?' && k.leftBars, oneBar: oneBar,
+			twoDots: ch == '1' && k.tall && !k.wide && !k.small && twoDots(m, k.c)})
+		if ch == '?' && !oneBar {
 			r.score -= 100
 		} else {
 			r.score += conf

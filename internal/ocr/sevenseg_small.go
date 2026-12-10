@@ -119,7 +119,7 @@ func enlarge(g grayImg, k int) grayImg {
 	if k < 2 {
 		return g
 	}
-	out := grayImg{w: g.w * k, h: g.h * k, pix: make([]uint8, g.w*k*g.h*k), letters: g.letters}
+	out := grayImg{w: g.w * k, h: g.h * k, pix: make([]uint8, g.w*k*g.h*k), letters: g.letters, scale: max(1, g.scale) * k}
 	at := func(x, y int) float64 {
 		x = max(0, min(g.w-1, x))
 		y = max(0, min(g.h-1, y))

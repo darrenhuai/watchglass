@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
 )
 
@@ -209,21 +211,81 @@ func prepareDemo(root string, readText bool) (demoFiles, error) {
 }
 
 // detectEngines finds the OCR engines this box has and says what it found
-// in one log line (engineReport).
-func detectEngines(python, tesseract string) ocr.Engines {
-	engines, line := findEngines(python, tesseract, ocr.FindTesseract, probeRapidOCR)
+// in one log line (engineReport). rapidSlow is a check for rapidocr that
+// got no answer in time: main checks again in the background.
+func detectEngines(python, tesseract string) (engines ocr.Engines, rapidSlow bool) {
+	engines, line, rapidSlow := findEngines(python, tesseract, ocr.FindTesseract, probeRapidOCR)
 	log.Print(line)
-	return engines
+	return engines, rapidSlow
 }
 
-// probeRapidOCR is ocr.DetectRapidOCR with a deadline. rapidocr is a Python
-// package, so being on PATH proves nothing (on Windows python3 is usually
-// the Store stub): the probe imports it, bounded so a wedged interpreter
-// can't hold up boot.
+// rapidProbeTimeout bounds the check for rapidocr at start-up, so a wedged
+// interpreter can't hold up boot. rapidRecheckTimeout bounds the second
+// check, after a first that ran out of time: it runs in the background,
+// while everything else is up, so it can wait longer for a slow machine.
+const (
+	rapidProbeTimeout   = 15 * time.Second
+	rapidRecheckTimeout = 2 * time.Minute
+)
+
+// probeTimedOut is a check for rapidocr that ran out of time: that says
+// nothing about whether rapidocr is installed.
+type probeTimedOut struct{ err error }
+
+func (p *probeTimedOut) Error() string { return p.err.Error() }
+func (p *probeTimedOut) Unwrap() error { return p.err }
+
+// probeRapidOCR is ocr.DetectRapidOCR with the start-up deadline. rapidocr
+// is a Python package, so being on PATH proves nothing (on Windows python3
+// is usually the Store stub): the probe imports it.
 func probeRapidOCR(python string) (*ocr.RapidOCR, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	return probeRapidOCRWithin(context.Background(), python, rapidProbeTimeout)
+}
+
+// probeRapidOCRWithin is ocr.DetectRapidOCR bounded by d, with a check
+// that ran out of time marked as one (probeTimedOut).
+func probeRapidOCRWithin(ctx context.Context, python string, d time.Duration) (*ocr.RapidOCR, error) {
+	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
-	return ocr.DetectRapidOCR(ctx, python)
+	r, err := ocr.DetectRapidOCR(ctx, python)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, &probeTimedOut{err}
+	}
+	return r, err
+}
+
+// recheckRapidOCR checks for rapidocr a second time, after the check at
+// start-up ran out of time. The watches that read with it didn't start
+// meanwhile, and say why (supervisor.ErrRapidOCRChecking). found hears the
+// result: the engine, or nil with why it still can't be used
+// (supervisor.ErrRapidOCRSlow when this check ran out of time too, nil
+// when rapidocr isn't installed). retry then starts the waiting watches,
+// which run, or fail again with the new reason. Nothing happens when ctx
+// ends first: watchglass is stopping.
+func recheckRapidOCR(ctx context.Context, check func(context.Context) (*ocr.RapidOCR, error), found func(ocr.Engine, error), retry func() int, logf func(string, ...any)) {
+	r, err := check(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	var slow *probeTimedOut
+	switch {
+	case err == nil:
+		found(r, nil)
+		logf("engines: rapidocr=%s (it answered when checked again); starting the watches that read with it", r.Python)
+	case errors.As(err, &slow):
+		found(nil, supervisor.ErrRapidOCRSlow)
+		logf("engines: rapidocr didn't answer within %s when checked again either; the watches that read with it stay stopped until watchglass restarts", rapidRecheckTimeout)
+	default:
+		found(nil, nil)
+		logf("engines: rapidocr=unavailable (%v)", err)
+	}
+	retry()
+}
+
+// runContext is the context run serves under: it ends on Ctrl+C or
+// SIGTERM. Tests end it themselves.
+var runContext = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 // findEngines is detectEngines with the lookups passed in, for tests.
@@ -233,7 +295,7 @@ func probeRapidOCR(python string) (*ocr.RapidOCR, error) {
 // normal case, so it is one word in the line; the probe's reasons are only
 // spelled out when -python named an interpreter, which says the user
 // expects it to work.
-func findEngines(python, tesseract string, findTess func(string) (string, error), probeRapid func(string) (*ocr.RapidOCR, error)) (ocr.Engines, string) {
+func findEngines(python, tesseract string, findTess func(string) (string, error), probeRapid func(string) (*ocr.RapidOCR, error)) (ocr.Engines, string, bool) {
 	engines := ocr.Engines{SevenSeg: ocr.NewSevenSeg()}
 	var tessNote, rapidNote string
 	if bin, err := findTess(tesseract); err == nil {
@@ -244,15 +306,24 @@ func findEngines(python, tesseract string, findTess func(string) (string, error)
 	} else {
 		tessNote = "missing (" + ocr.TesseractInstall() + ", then restart watchglass; or pass -tesseract <path>)"
 	}
-	if rapid, err := probeRapid(python); err == nil {
+	var slow *probeTimedOut
+	rapid, err := probeRapid(python)
+	if err == nil {
 		engines.RapidOCR = rapid
 		rapidNote = rapid.Python
+	} else if errors.As(err, &slow) {
+		// It may well be installed: a busy machine can take that long to
+		// load it.
+		rapidNote = "didn't answer within " + rapidProbeTimeout.String() + ", checking again in the background"
+		if python != "" {
+			rapidNote += " (" + err.Error() + ")"
+		}
 	} else if python != "" {
 		rapidNote = fmt.Sprintf("unavailable (%v)", err)
 	} else {
 		rapidNote = "not installed"
 	}
-	return engines, "engines: tesseract=" + tessNote + ", sevenseg=built-in, rapidocr=" + rapidNote
+	return engines, "engines: tesseract=" + tessNote + ", sevenseg=built-in, rapidocr=" + rapidNote, slow != nil
 }
 
 // dialAddr is a host:port that reaches a server listening on listen: a
@@ -386,20 +457,92 @@ func probeWatchglass(listen string) error {
 }
 
 // listenError explains a failed listen. The common one is a port another
-// program (or another watchglass) already has, and the fix is a free one.
-func listenError(listen string, err error) error {
+// program (or another watchglass) already has, and the fix is a free one:
+// the first of the next ten ports that is free now (probeHost says how it
+// is tried when listen is on every interface). The hint names the flag,
+// not a command line: "watchglass -listen ..." typed as it is fails in
+// PowerShell and in a Unix shell, where the binary is ./watchglass. With
+// demo (watchglass started with -demo) the flag keeps -demo, or following
+// the hint would start the user's own config instead of the demo.
+func listenError(listen string, demo bool, err error) error {
 	var errno syscall.Errno
 	// 10048 is Windows' WSAEADDRINUSE, which syscall.EADDRINUSE isn't.
 	if !errors.As(err, &errno) || (errno != syscall.EADDRINUSE && errno != 10048) {
 		return err
 	}
-	msg := fmt.Sprintf("%v\nAnother program is already using %s. Close it, or start watchglass on a free port", err, listen)
-	if host, port, perr := net.SplitHostPort(listen); perr == nil {
-		if n, aerr := strconv.Atoi(port); aerr == nil && n > 0 && n < 65535 {
-			msg += fmt.Sprintf(" from a terminal: watchglass -listen %s", net.JoinHostPort(host, strconv.Itoa(n+1)))
-		}
+	flags := "-listen"
+	if demo {
+		flags = "-demo -listen"
 	}
-	return errors.New(msg)
+	msg := fmt.Sprintf("%v\nAnother program is already using %s. Close it, or start watchglass from a terminal ", err, listen)
+	host, port, perr := net.SplitHostPort(listen)
+	n, aerr := strconv.Atoi(port)
+	if perr != nil || aerr != nil || n <= 0 || n > 65535 {
+		return errors.New(msg + "on a free port with " + flags)
+	}
+	probe, everywhere := probeHost(host)
+	for p := n + 1; p <= n+10 && p <= 65535; p++ {
+		ps := strconv.Itoa(p)
+		if !portFree(net.JoinHostPort(probe, ps)) {
+			continue
+		}
+		if everywhere && (portAnswers(net.JoinHostPort("127.0.0.1", ps)) || portAnswers(net.JoinHostPort("::1", ps))) {
+			continue
+		}
+		return errors.New(msg + "on a free port with " + flags + " " + net.JoinHostPort(host, ps))
+	}
+	// None of the ten is free: one past them, which wasn't tried.
+	if p := n + 11; p <= 65535 {
+		return errors.New(msg + "on another port, for example with " + flags + " " + net.JoinHostPort(host, strconv.Itoa(p)))
+	}
+	return errors.New(msg + "on another port with " + flags)
+}
+
+// probeHost is where listenError tries to bind the next ports for a
+// -listen host, and whether that host is every interface (no host, 0.0.0.0
+// or ::). For every interface the bind is tried on 127.0.0.1: binding every
+// interface, even for a moment, can raise a Windows Firewall prompt while
+// watchglass is exiting with an error, for a port it never uses. A loopback
+// bind alone isn't enough there: Windows lets 127.0.0.1:N bind while
+// another program listens on 0.0.0.0:N, and watchglass's own listen on
+// every interface would then fail the same way. So for every interface
+// listenError also counts a port as taken when a connect to it on loopback
+// is answered (portAnswers), as it is by a program listening on every
+// interface, IPv4 or IPv6. A program listening only on one other address
+// isn't seen. Any other host is tried as it is.
+func probeHost(host string) (probe string, everywhere bool) {
+	if host == "" {
+		return "127.0.0.1", true
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsUnspecified() {
+		return "127.0.0.1", true
+	}
+	return host, false
+}
+
+// portAnswers reports whether something accepts a connection on addr now.
+// A connect raises no firewall prompt. No answer within a short wait counts
+// as nothing there: on Windows a refused connect to loopback can take a
+// second or more to say so. A variable so a test can say which ports
+// answer.
+var portAnswers = func(addr string) bool {
+	c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// portFree reports whether addr can be listened on now. A variable so a
+// test can say which ports are taken.
+var portFree = func(addr string) bool {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
 }
 
 // isLoopback reports whether listen only accepts connections from this

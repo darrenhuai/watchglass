@@ -54,15 +54,29 @@ type Store struct {
 	lockErr error
 }
 
+// busyTimeout is how long a statement waits for another program's lock
+// on the database (a backup, a database browser, a user's script reading
+// it) before it fails with SQLITE_BUSY: a few seconds covers a backup or
+// a quick query. It is per statement, not per poll. Every write in a poll
+// runs before that poll's Home Assistant publish and alert, and all
+// watches share the one connection, so while a reader holds on, a write
+// first waits for the writes queued ahead of it, each up to 3 s, and then
+// up to 3 s of its own: with several watches a poll can run several
+// seconds late, about as long as the reader holds its lock.
+const busyTimeout = "3000"
+
+// Open opens the history database at path, which is a file path or a
+// "file:" DSN with a query of its own ("file:wg.db?mode=ro").
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", withBusyTimeout(path))
 	if err != nil {
 		return nil, err
 	}
 	// SQLite is single-writer, and the binary runs one goroutine per watch
-	// against this shared store; the modernc driver applies no default busy
-	// timeout, so a second concurrent writer fails with SQLITE_BUSY instead
-	// of waiting. Capping the pool at one connection serializes all access.
+	// against this shared store. Capping the pool at one connection
+	// serializes watchglass's own access; the busy timeout set on that
+	// connection (withBusyTimeout) makes it wait for another program's
+	// lock instead of failing at once.
 	db.SetMaxOpenConns(1)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS readings (
 		id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,6 +102,24 @@ func Open(path string) (*Store, error) {
 	st := &Store{db: db, writeErr: probeWrite(db)}
 	st.openTables()
 	return st, nil
+}
+
+// withBusyTimeout adds the busy timeout to a DSN as a _pragma query
+// parameter, which the modernc driver runs on every connection it opens.
+// It joins with '&' when path already has a query ("?mode=ro"). A path
+// without "file:" is not read as a URI by the driver: it drops what
+// follows the first '?' and opens the rest as it is, so a folder name
+// with '#' or '%' is untouched. A DSN that sets busy_timeout itself is
+// left alone.
+func withBusyTimeout(path string) string {
+	if strings.Contains(path, "busy_timeout") {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "_pragma=busy_timeout(" + busyTimeout + ")"
 }
 
 // openTables makes the trigger_state and watch_health tables and sets

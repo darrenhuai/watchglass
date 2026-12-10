@@ -3,6 +3,7 @@ package ocr
 import (
 	"image"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -20,7 +21,12 @@ import (
 const (
 	// spanPieceFrac: the dropped pieces past the reading's end add up to
 	// at least this share of a digit's ink before the span is read.
+	// spanFaintFrac: or this share, past the right end only. A pale digit
+	// on a camera's sub-stream leaves next to nothing at the threshold that
+	// reads the rest (a VW odometer's 16 left two slivers, a fortieth of a
+	// digit, and 105616 read a confident 1056).
 	spanPieceFrac = 0.15
+	spanFaintFrac = 0.02
 	// spanHeightRatio: a digit read in the span is as tall as the
 	// reading's digits within this ratio either way.
 	spanHeightRatio = 1.25
@@ -35,7 +41,9 @@ const (
 )
 
 // readSpans returns best with what lies past its ends read too (see the
-// comment above): unchanged when no dropped piece of the row lies there.
+// comment above): unchanged when no dropped piece of the row lies there,
+// except that past the right end a span that reads more digits of the row
+// on its own is taken with no piece to show for it.
 func readSpans(g grayImg, best reading) reading {
 	var digits []glyph
 	for _, gl := range best.glyphs {
@@ -79,13 +87,34 @@ func readSpans(g grayImg, best reading) reading {
 	}
 	margin := max(1, int(math.Round(0.05*float64(h))))
 	need := spanPieceFrac * float64(area)
-	if x0 := right + margin; g.w-x0 >= h/2 && float64(pieces(x0, g.w)) >= need {
-		best = withSpan(g, best, image.Rect(x0, 0, g.w, g.h), digits, h, top, bot, true)
+	if x0 := right + margin; g.w-x0 >= h/2 {
+		if float64(pieces(x0, g.w)) >= spanFaintFrac*float64(area) {
+			best = withSpan(g, best, image.Rect(x0, 0, g.w, g.h), digits, h, top, bot, true)
+		} else if sp := withSpan(g, best, image.Rect(x0, 0, g.w, g.h), digits, h, top, bot, true); addsDigit(sp, len(best.glyphs)) {
+			// No piece at all: the row's threshold left nothing of a
+			// digit paler than the rest (a VW odometer's 16, on a
+			// keyframe where the lit side of the display was 35 grey
+			// levels brighter, read 1056), but the span, read at its own
+			// thresholds, holds one as sure and as tall as the row's.
+			best = sp
+		}
 	}
 	if x1 := left - margin; x1 >= h/2 && float64(pieces(0, x1)) >= need {
 		best = withSpan(g, best, image.Rect(0, 0, x1, g.h), digits, h, top, bot, false)
 	}
 	return best
+}
+
+// addsDigit reports whether r, a reading withSpan returned, ends with
+// glyphs after its first n of which one is a digit: the span read as more
+// of the row, not as one '?' or nothing.
+func addsDigit(r reading, n int) bool {
+	for _, gl := range r.glyphs[n:] {
+		if gl.numeral() {
+			return true
+		}
+	}
+	return false
 }
 
 // withSpan reads span (a part of g past the reading's right end, or its
@@ -119,7 +148,11 @@ func withSpan(g grayImg, best reading, span image.Rectangle, digits []glyph, h, 
 				// A letter read in the span (the housing's corner, a
 				// unit) never joins the reading: letters are read in
 				// the row, where the box leaves them whole.
-				if dh > spanHeightRatio*float64(h) || float64(h) > spanHeightRatio*dh || gl.ch == '-' || gl.letter() {
+				// Nor does a digit read below confOK: the span is read
+				// because its digits are faint, and a 0 that left one
+				// bar for the threshold read a 1 at 11 (22.0 read 221).
+				if dh > spanHeightRatio*float64(h) || float64(h) > spanHeightRatio*dh || gl.ch == '-' || gl.letter() ||
+					gl.numeral() && gl.conf < confOK {
 					ok = false
 				}
 				inks = append(inks, gl.ink)
@@ -141,6 +174,10 @@ func withSpan(g grayImg, best reading, span image.Rectangle, digits []glyph, h, 
 			add = nil
 		case !ok:
 			add = []glyph{unread}
+		default:
+			// What the span dropped is the row's too: a digit after the
+			// ones it read, too broken for one (withTailPiece).
+			best.dropped = append(slices.Clone(best.dropped), r.dropped...)
 		}
 	} else {
 		add = []glyph{unread}

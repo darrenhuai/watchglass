@@ -39,7 +39,7 @@ func TestFrameIndexFollowsTheLoop(t *testing.T) {
 // Grab returns the frame for the injected clock: the same decoded image
 // for the same moment, decoded once.
 func TestSourceGrabUsesTheClock(t *testing.T) {
-	for _, scene := range demo.Scenes {
+	for _, scene := range []string{demo.Printer, demo.SevenSeg, demo.Boiler} {
 		src, err := demo.NewSource(scene)
 		if err != nil {
 			t.Fatal(err)
@@ -93,8 +93,13 @@ func loadDemoConfig(t *testing.T, readText bool) map[string]config.Watch {
 	for _, w := range cfg.Watches {
 		out[w.Name] = w
 	}
-	if len(out) != 2 {
-		t.Fatalf("want demo-printer and demo-scale, got %v", cfg.Watches)
+	if len(out) != demo.Watches {
+		t.Fatalf("demo.Watches says %d watches, the config has %v", demo.Watches, cfg.Watches)
+	}
+	for _, name := range []string{"demo-printer", "demo-scale", "demo-meter", "demo-boiler"} {
+		if _, ok := out[name]; !ok {
+			t.Fatalf("no %s in the demo config: %v", name, cfg.Watches)
+		}
 	}
 	return out
 }
@@ -180,6 +185,7 @@ func TestDemoWatchesFireWithin45Seconds(t *testing.T) {
 			withText["demo-printer"].Trigger, pixels["demo-printer"].Trigger)
 	}
 	sevenseg := func(func() int) ocr.Engine { return ocr.NewSevenSeg() }
+	letters := func(func() int) ocr.Engine { return ocr.NewSevenSeg().WithLetters(withText["demo-boiler"].Letters) }
 	text := func(at func() int) ocr.Engine { return printerText{at} }
 	for offset := time.Duration(0); offset < demo.Cycle; offset += time.Second {
 		for _, c := range []struct {
@@ -191,6 +197,7 @@ func TestDemoWatchesFireWithin45Seconds(t *testing.T) {
 			{"demo-printer ocr_match", withText["demo-printer"], demo.Printer, text},
 			{"demo-printer pixel_change", pixels["demo-printer"], demo.Printer, nil},
 			{"demo-scale", withText["demo-scale"], demo.SevenSeg, sevenseg},
+			{"demo-boiler", withText["demo-boiler"], demo.Boiler, letters},
 		} {
 			took, fired := firstFire(t, c.w, c.scene, c.engine, offset)
 			if !fired {

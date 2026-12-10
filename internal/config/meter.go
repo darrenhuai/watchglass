@@ -31,6 +31,14 @@ func (w Watch) IsCounter() bool {
 	return HasValue(w.Trigger.Type) && (w.Counter || slices.Contains(CounterClasses, w.DeviceClass))
 }
 
+// PollsSteadily reports whether the watch always polls at interval,
+// whatever max_interval says: a counter with a rise limit, whose limit is
+// timed in intervals, so polls that slowed down would widen it (the
+// runner's pollChanged).
+func (w Watch) PollsSteadily() bool {
+	return w.IsCounter() && w.MaxRise > 0
+}
+
 // StateClass is the Home Assistant state_class of the watch's Value
 // sensor: total_increasing for a counter, so HA keeps a running sum and
 // the Energy dashboard can use it, and measurement for everything else.

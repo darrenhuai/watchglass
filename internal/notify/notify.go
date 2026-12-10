@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -52,6 +54,8 @@ type target struct {
 	url    string // as configured, for scrubbing errors
 	ntfy   string // the ntfy HTTP endpoint, or ""
 	sender *router.ServiceRouter
+	login  *matrixLogin // for a Matrix line with a user and a password, or nil
+	title  bool         // the service takes a title (takesTitle)
 }
 
 // Shoutrrr is a Notifier backed by the shoutrrr library, fanning out a
@@ -80,15 +84,77 @@ func NewShoutrrr(urls []string) (*Shoutrrr, error) {
 		if n := ntfyTarget(u); n != "" {
 			t.ntfy = n
 		} else {
-			r, err := shoutrrr.CreateSender(u)
-			if err != nil {
+			if err := t.newSender(); err != nil {
 				return nil, fmt.Errorf("line %d (%s): %s", t.line, t.label, initProblem(err, u))
 			}
-			t.sender = r
 		}
 		s.targets = append(s.targets, t)
 	}
 	return s, nil
+}
+
+// newSender makes the line's shoutrrr router. It contacts no server: in
+// shoutrrr v0.17.1 only Matrix does when its sender is made, to log in,
+// and watchglass does that at the first send (matrix.go).
+func (t *target) newSender() error {
+	var err error
+	t.title = takesTitle(t.url)
+	if p, ok := matrixUser(t.url); ok {
+		t.login = matrixLoginFor(p)
+		t.sender, err = shoutrrr.CreateSenderWithOptions(types.SenderOptions{HTTPClient: matrixHTTP{t.login}}, matrixSenderURL(p))
+		return err
+	}
+	var opts types.SenderOptions
+	switch scheme, _, _ := strings.Cut(strings.TrimSpace(t.url), ":"); strings.ToLower(scheme) {
+	case "telegram":
+		opts.HTTPClient = telegramClient
+	case "discord":
+		opts.HTTPClient = discordClient
+	case "slack", "pagerduty":
+		opts.HTTPClient = bodylessBusy
+	case "bark":
+		opts.HTTPClient = barkClient
+	}
+	t.sender, err = shoutrrr.CreateSenderWithOptions(opts, pagerDutyWithPort(t.url))
+	return err
+}
+
+// pagerDutyWithPort gives a pagerduty:// URL with no port the HTTPS port,
+// and one with no host PagerDuty's events host. shoutrrr v0.17.1 doesn't
+// apply its own defaults for them, so pagerduty://events.pagerduty.com/KEY
+// posted to https://events.pagerduty.com:0 and every alert was lost. Any
+// other URL is returned as it is.
+func pagerDutyWithPort(u string) string {
+	scheme, _, _ := strings.Cut(strings.TrimSpace(u), ":")
+	if !strings.EqualFold(scheme, "pagerduty") {
+		return u
+	}
+	p, err := url.Parse(strings.TrimSpace(u))
+	if err != nil || p.Port() != "" {
+		return u
+	}
+	host := p.Hostname()
+	if host == "" {
+		host = "events.pagerduty.com"
+	}
+	p.Host = net.JoinHostPort(host, "443")
+	return p.String()
+}
+
+// noTitle are the services that turn down a send with a title, in
+// shoutrrr v0.17.1: it isn't one of their options, and they check the
+// options before sending ("not a valid config key: title"), so every alert
+// to them failed. Every other service takes it, as an option or from the
+// send's params (notifiarr), or lets it pass. TestTitleOnlyWhereTaken
+// checks this against every service shoutrrr has.
+var noTitle = map[string]bool{"wecom": true, "mqtt": true, "mqtts": true, "pagerduty": true}
+
+// takesTitle is whether a send to the notify URL u may pass the alert's
+// title.
+func takesTitle(u string) bool {
+	scheme, _, _ := strings.Cut(strings.TrimSpace(u), ":")
+	scheme, _, _ = strings.Cut(strings.ToLower(scheme), "+")
+	return !noTitle[scheme]
 }
 
 // initProblem is shoutrrr's reason a URL can't be used, without the
@@ -188,10 +254,29 @@ func (s *Shoutrrr) SendLine(ctx context.Context, line int, title, body string, p
 	if t.ntfy != "" {
 		err = ntfySend(ctx, t.ntfy, title, body, png)
 	} else {
-		err = errors.Join(t.sender.Send(body, &types.Params{"title": title})...)
+		err = t.send(ctx, title, body)
 	}
 	if err == nil {
 		return nil
 	}
 	return errors.New(Scrub(err.Error(), []string{t.url}))
+}
+
+// send delivers through the line's shoutrrr router, which gives up after
+// 10 s. A line that logs in does that first, so the login doesn't use up
+// the message's 10 s: the router can't stop a send it gave up on, and one
+// that then gets through arrives twice.
+func (t *target) send(ctx context.Context, title, body string) error {
+	if t.login != nil {
+		lctx, cancel := context.WithTimeout(ctx, matrixTimeout)
+		defer cancel()
+		if _, err := t.login.get(lctx, ""); err != nil {
+			return fmt.Errorf("matrix: %w", err)
+		}
+	}
+	var params *types.Params
+	if t.title {
+		params = &types.Params{"title": title}
+	}
+	return errors.Join(t.sender.Send(body, params)...)
 }

@@ -26,6 +26,9 @@ var segs = map[rune]string{
 	'A': "abcefg", 'b': "cdefg", 'C': "adef", 'c': "deg", 'd': "bcdeg", 'E': "adefg", 'F': "aefg",
 	'H': "bcefg", 'h': "cefg", 'J': "bcde", 'L': "def", 'n': "ceg", 'o': "cdeg", 'P': "abefg",
 	'r': "eg", 't': "defg", 'U': "bcdef", 'u': "cde", 'y': "bcdfg", 'O': "abcdef", 'S': "acdfg",
+	// A 7 drawn with a hook, its upper-left bar lit too, as some meters
+	// draw it (it reads 7).
+	'Z': "abcf",
 }
 
 // renderOpts drives the synthetic display renderer below. Every knob is
@@ -48,7 +51,7 @@ type renderOpts struct {
 	DotGap    int        // gap before a decimal point; -1 = the normal spacing, 0 = touching
 	Bezel     int        // bright line this many px tall along the crop's top edge
 	EdgeLine  int        // bright line this many px wide down the crop's left edge
-	Shear     float64    // italic lean, x per row (positive: top leans right)
+	Shear     float64    // slant, x per row (negative: the tops lean right, the usual italic; positive: left). The decoder measures its lean with the opposite sign (shearEstimate)
 	Spacing   int        // px between glyphs; 0 keeps the usual 0.4 of a cell
 	Dot       int        // side of a point or colon dot, px; 0 keeps the usual 0.12 of the height
 	ColonAt   [2]float64 // centres of a colon's dots as shares of the height; zero keeps 0.3 and 0.7
@@ -1584,7 +1587,8 @@ func TestSevenSegReviewedConditions(t *testing.T) {
 // flagged, and only where a point can be: between two numerals. The
 // readings are built by hand so each rule is pinned on its own.
 func TestSevenSegMissedPoint(t *testing.T) {
-	g := func(ch byte, x float64) glyph { return glyph{ch: ch, conf: 100, x: x} }
+	// Each glyph stands in a cell 8 columns wide round its centre.
+	g := func(ch byte, x float64) glyph { return glyph{ch: ch, conf: 100, x: x, x0: int(x) - 4, x1: int(x) + 4} }
 	text := func(r reading) string {
 		var b strings.Builder
 		for _, gl := range r.glyphs {
@@ -1607,6 +1611,11 @@ func TestSevenSegMissedPoint(t *testing.T) {
 		{"point after a minus sign", reading{glyphs: []glyph{g('-', 10), g('1', 30)}}, reading{glyphs: []glyph{g('-', 10), g('.', 20), g('1', 30)}}, "-1"},
 		{"point after a '?'", reading{glyphs: []glyph{g('?', 10), g('2', 30)}}, reading{glyphs: []glyph{g('.', 20), g('2', 30)}}, "?2"},
 		{"reading already has its point", reading{glyphs: []glyph{g('1', 10), g('.', 15), g('2', 30)}}, reading{glyphs: []glyph{g('1', 10), g('.', 20), g('2', 30)}}, "1.2"},
+		// A level that fell apart can leave a piece of a digit's own
+		// bottom bar standing alone like a point: inside the digit's cell
+		// it is no point between two digits.
+		{"point inside the digit before", twelve, reading{glyphs: []glyph{g('.', 12)}}, "12"},
+		{"point inside the digit after", twelve, reading{glyphs: []glyph{g('.', 29)}}, "12"},
 	}
 	for _, c := range cases {
 		got := withMissedPoint(c.cur, []reading{c.level})

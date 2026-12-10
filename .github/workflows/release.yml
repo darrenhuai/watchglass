@@ -18,14 +18,26 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # Pinned, so a release is built with the goreleaser it was checked
+      # with. The release checks first used v2.20.2, but v2.20.2 and v2.20.3
+      # have published security advisories (GHSA-qx28-5g8c-9fw6, Homebrew
+      # and AUR files; GHSA-9r5f-rcwj-xjr9, Docker build args in the log).
+      # Neither touches this config, which has no brews, aurs or dockers,
+      # but v2.20.4 fixes both and builds this config the same way.
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: "v2.20.4"
           args: release --clean ${{ github.event_name == 'workflow_dispatch' && '--snapshot' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       # The rehearsal ends by running the Linux binary it built, so its log
-      # shows the version goreleaser stamped in. The build's id is "linux"
-      # (.goreleaser.yaml), so the folder is dist/linux_linux_amd64_v1.
+      # shows the version goreleaser stamped in and the Go it was built with,
+      # and by scanning it with govulncheck: the rehearsal fails on a known
+      # hole in the Go or a module the binary uses. A tag push isn't
+      # scanned, so run the rehearsal before tagging. The build's id is
+      # "linux" (.goreleaser.yaml), so the folder is dist/linux_linux_amd64_v1.
       - if: github.event_name == 'workflow_dispatch'
-        run: ls -la dist/ && dist/*linux_amd64*/watchglass -version
+        run: |
+          ls -la dist/ && dist/*linux_amd64*/watchglass -version
+          go version dist/*linux_amd64*/watchglass
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode binary dist/*linux_amd64*/watchglass

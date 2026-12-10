@@ -33,10 +33,14 @@ import (
 // retryDelays is the wait before each new try: 10 s after the first
 // failure, then 20 s, then every 30 s up to two and a half minutes after
 // the alert, so a service that is back by then gets it within 30 s; then
-// 1 min, 2 min, 5 min, and every 5 min from there.
+// once a minute from there (the last entry repeats). A minute is the
+// most an alert waits after its service is back: a router or ntfy
+// restart of 5 to 10 minutes must not outlast a condition that still
+// holds for a few minutes after it. That is one request a minute per
+// waiting alert and URL, and a watch keeps at most three alerts.
 var retryDelays = []time.Duration{
 	10 * time.Second, 20 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second,
-	time.Minute, 2 * time.Minute, 5 * time.Minute,
+	time.Minute,
 }
 
 // retryDelay is the wait after the n-th failed try (n >= 1).
@@ -80,16 +84,21 @@ func waitText(d time.Duration) string {
 }
 
 // clock is the time the sender goroutine reads and waits on. Tests swap
-// in internal/fakeclock.
+// in internal/fakeclock. AfterAt waits for a time rather than for a
+// span: the sender's next try is a time, and reading Now and then waiting
+// the difference would let a test's fake clock move in between and push
+// the try past it.
 type clock interface {
 	Now() time.Time
 	After(d time.Duration) <-chan time.Time
+	AfterAt(t time.Time) <-chan time.Time
 }
 
 type realClock struct{}
 
 func (realClock) Now() time.Time                         { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
+func (realClock) AfterAt(t time.Time) <-chan time.Time   { return time.After(time.Until(t)) }
 
 // condMet is trigger.State.Stable's value while an ocr_match or numeric
 // watch's condition holds (the trigger package's cond:true key).
@@ -568,7 +577,7 @@ func (r *Runner) sendLoop(ctx context.Context, box <-chan alert) {
 		if next, ok := s.nextDue(); !ok {
 			due, dueAt = nil, time.Time{}
 		} else if !next.Equal(dueAt) {
-			due, dueAt = r.clock.After(next.Sub(r.clock.Now())), next
+			due, dueAt = r.clock.AfterAt(next), next
 		}
 		select {
 		case a, ok := <-box:

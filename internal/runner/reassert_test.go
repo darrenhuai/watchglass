@@ -41,7 +41,7 @@ func restoredDownRunner(t *testing.T, src *flakySource, healthAfter int) (*Runne
 // polls, when a tracker that started healthy would have gone down, and
 // only once in the run.
 func TestRestoredDownIsHeardAfterHealthAfterFailedPolls(t *testing.T) {
-	src := &flakySource{fail: true}
+	src := newFlakySource(true)
 	r, heard := restoredDownRunner(t, src, 3)
 	ctx := context.Background()
 	for i := 1; i <= 2; i++ {
@@ -69,7 +69,7 @@ func TestRestoredDownIsHeardAfterHealthAfterFailedPolls(t *testing.T) {
 // up to health_after must not send "down" (MQTT "offline") while the
 // tracker says up.
 func TestRestoredDownIsNotHeardAfterTheWatchReads(t *testing.T) {
-	src := &flakySource{fail: false}
+	src := newFlakySource(false)
 	r, heard := restoredDownRunner(t, src, 3)
 	ctx := context.Background()
 	r.Tick(ctx)
@@ -79,10 +79,10 @@ func TestRestoredDownIsNotHeardAfterTheWatchReads(t *testing.T) {
 	// Two failures, a reading, two failures, a reading, ...: never
 	// health_after (3) in a row, but 3 failures and more in all.
 	for round := 0; round < 4; round++ {
-		src.fail = true
+		src.fail.Store(true)
 		r.Tick(ctx)
 		r.Tick(ctx)
-		src.fail = false
+		src.fail.Store(false)
 		r.Tick(ctx)
 	}
 	for _, hev := range (*heard)[1:] {

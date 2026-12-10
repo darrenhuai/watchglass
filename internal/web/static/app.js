@@ -711,9 +711,11 @@
   // stage already says the same thing, so the placeholder then shows only
   // its heading; syncSnapCause re-renders when the header shows or hides.
   var snapCause = null, snapCauseHeader = null;
+  // A stopped watch's header says why it didn't start, which isn't why
+  // there is no picture.
   function headerShowsError() {
     var header = document.getElementById("status-detail");
-    return !!header && !header.hidden;
+    return !!header && !header.hidden && !header.classList.contains("status-detail-stopped");
   }
   function syncSnapCause() {
     if (!snapError || !snapCause) return;
@@ -1448,7 +1450,12 @@
       var hintEl = statusDetail.querySelector(".status-hint");
       if (hintEl && hintEl.textContent !== (hint || "")) hintEl.textContent = hint || "";
       if (hintEl) hintEl.hidden = !hint;
-      statusDetail.hidden = state !== "error";
+      // A stopped watch's reason (its last start failed) is the whole of
+      // it: not clamped, and no detail behind it.
+      var detail = statusDetail.querySelector(".tech-detail");
+      if (detail) detail.hidden = !message;
+      statusDetail.classList.toggle("status-detail-stopped", state === "stopped");
+      statusDetail.hidden = !summary;
       syncSnapCause();
     }
     // A placeholder that was amber ("no frame from camera") turns red once
@@ -1478,7 +1485,7 @@
     if (heard === null) { heard = now; return false; }
     var newFire = firedTs !== "" && firedTs !== heard.firedTs;
     if (ds.state !== heard.state) {
-      announce(STATE_WORDS[ds.state] ? STATE_WORDS[ds.state] + (ds.state === "error" ? (ds.summary || "") : "") : ds.state);
+      announce(STATE_WORDS[ds.state] ? STATE_WORDS[ds.state] + (ds.state === "error" ? (ds.summary || "") : ds.state === "stopped" && ds.summary ? " " + ds.summary : "") : ds.state);
     } else if (newFire) {
       announce("Fired: " + (reading || ""));
     } else if (now.delivery === "failed" && heard.delivery !== "failed") {
@@ -1854,6 +1861,13 @@
     numeric: "Leave it empty to use the first number read.",
     value: "Leave it empty to use the first number read."
   };
+  // patternPlaceholders in formview.go: the example in the empty Pattern
+  // box, a number's pattern for the types that read one.
+  var PATTERN_PLACEHOLDER = {
+    ocr_match: "e.g. (?i)print complete",
+    numeric: "e.g. FLOW\\s*([0-9.]+)",
+    value: "e.g. FLOW\\s*([0-9.]+)"
+  };
   // config.go rejects a pixel_change threshold of 0, hence "above 0".
   var THRESHOLD_HELP = {
     pixel_change: "Percent of the region that must change, above 0 and up to 100. Test this region shows how much changes between two frames, so you can see the camera's own noise first.",
@@ -1972,9 +1986,20 @@
         patternHelp.appendChild(i % 2 ? el("span", "mono", part) : document.createTextNode(part));
       });
     }
+    var patternIn = document.getElementById("f-pattern");
+    if (patternIn && PATTERN_PLACEHOLDER[t]) patternIn.placeholder = PATTERN_PLACEHOLDER[t];
     if (fsPreprocess) fsPreprocess.hidden = t === "pixel_change";
     // pixel_change reads no text, so it has no gate (the save drops it).
     if (fsGate) fsGate.hidden = t === "pixel_change";
+    // Nor does it ever read a value that could go stale (the save drops it).
+    // Disabled as well as hidden: a bad value left in a hidden field would
+    // block Save with nothing on screen to say why.
+    var rowStale = document.getElementById("row-staleafter");
+    if (rowStale) {
+      rowStale.hidden = t === "pixel_change";
+      var inStale = rowStale.querySelector("input");
+      if (inStale) inStale.disabled = t === "pixel_change";
+    }
     syncGateUI();
     // A number (numeric, value): Home Assistant's unit and class, and
     // whether it is a counter.

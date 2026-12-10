@@ -51,3 +51,30 @@ func TestDriftRoundTripAcrossARestart(t *testing.T) {
 		t.Error("the kept watch's position is gone")
 	}
 }
+
+// A reference widened to the whole frame because the box's margin was
+// lines of text keeps saying so after a restart: there is no picture to
+// find the lines in again.
+func TestDriftKeepsAWidenedReference(t *testing.T) {
+	s, path := openTemp(t)
+	want := drift.Saved{Key: "k2", State: drift.Steady,
+		Ref: drift.Reference{FrameW: 960, FrameH: 540, Box: image.Rect(362, 255, 502, 271), Area: image.Rect(0, 0, 960, 540),
+			Scale: 5, W: 2, H: 2, Gray: []uint8{9, 8, 7, 6}, Pitch: 18.25, Widened: true}}
+	if err := s.SaveDrift("console", want); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	got, ok, err := s2.LoadDrift("console")
+	if !ok || err != nil {
+		t.Fatalf("after reopening: ok=%v err=%v", ok, err)
+	}
+	got.Since, got.MovedSince = time.Time{}, time.Time{}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}

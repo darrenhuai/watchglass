@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"image"
 	"path/filepath"
@@ -102,65 +101,6 @@ func TestStartWatchesSurvivesPerWatchFailure(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected an ERROR log naming the failed watch and its cause; got: %v", logs.snapshot())
-	}
-}
-
-type stubEngine struct{}
-
-func (stubEngine) Recognize(ctx context.Context, img image.Image) (string, error) { return "", nil }
-
-// The boot check refuses a config whose OCR watches have no engine to run
-// on — tesseract missing and the watch not on the built-in decoder — and
-// accepts sevenseg watches and pixel_change watches regardless.
-func TestCheckEngines(t *testing.T) {
-	px := config.Watch{Name: "px", Trigger: config.Trigger{Type: "pixel_change", Threshold: 10}}
-	lcd := config.Watch{Name: "lcd", Trigger: config.Trigger{Type: "ocr_match", Pattern: "x"}}
-	scale := config.Watch{Name: "scale", Engine: "sevenseg", Trigger: config.Trigger{Type: "numeric", Op: "gt"}}
-	explicit := config.Watch{Name: "explicit", Engine: "tesseract", Trigger: config.Trigger{Type: "ocr_changed"}}
-
-	noTess := ocr.Engines{SevenSeg: ocr.NewSevenSeg()}
-	if err := checkEngines([]config.Watch{px, scale}, noTess); err != nil {
-		t.Errorf("pixel_change + sevenseg without tesseract: %v", err)
-	}
-	err := checkEngines([]config.Watch{px, scale, lcd}, noTess)
-	if err == nil {
-		t.Fatal("ocr_match without tesseract must be refused")
-	}
-	if !strings.Contains(err.Error(), `watch "lcd" needs OCR but tesseract wasn't found`) {
-		t.Errorf("error = %q, want the watch named and the tesseract wording", err)
-	}
-	if err := checkEngines([]config.Watch{explicit}, noTess); err == nil {
-		t.Error("engine: tesseract spelled out must still be refused without tesseract")
-	}
-
-	withTess := ocr.Engines{Tesseract: stubEngine{}, SevenSeg: ocr.NewSevenSeg()}
-	if err := checkEngines([]config.Watch{px, scale, lcd, explicit}, withTess); err != nil {
-		t.Errorf("with tesseract every watch is fine: %v", err)
-	}
-	if err := checkEngines(nil, ocr.Engines{}); err != nil {
-		t.Errorf("no watches: %v", err)
-	}
-
-	// rapidocr watches need the detected Python engine the same way
-	// tesseract watches need the binary; the error wraps ErrNoRapidOCR so
-	// the message says how to install it.
-	rapid := config.Watch{Name: "lcd-hard", Engine: "rapidocr", Trigger: config.Trigger{Type: "ocr_match", Pattern: "x"}}
-	err = checkEngines([]config.Watch{px, scale, rapid}, noTess)
-	if err == nil {
-		t.Fatal("engine: rapidocr without a detected Python must be refused")
-	}
-	if !errors.Is(err, ocr.ErrNoRapidOCR) {
-		t.Errorf("error = %v, want ErrNoRapidOCR wrapped", err)
-	}
-	if !strings.Contains(err.Error(), `watch "lcd-hard" needs the rapidocr engine`) {
-		t.Errorf("error = %q, want the watch named and the rapidocr wording", err)
-	}
-	withRapid := ocr.Engines{RapidOCR: stubEngine{}, SevenSeg: ocr.NewSevenSeg()}
-	if err := checkEngines([]config.Watch{px, scale, rapid}, withRapid); err != nil {
-		t.Errorf("with rapidocr detected the watch is fine: %v", err)
-	}
-	if err := checkEngines([]config.Watch{lcd}, withRapid); err == nil {
-		t.Error("rapidocr present must not stand in for a missing tesseract")
 	}
 }
 

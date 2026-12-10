@@ -18,9 +18,38 @@ jobs:
           go vet ./...
           test -z "$(gofmt -l .)"
       - name: Test
-        run: CGO_ENABLED=0 go test ./...
+        run: CGO_ENABLED=0 go test -timeout 20m ./...
+      - name: Known vulnerabilities (stdlib and modules)
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Race (cgo available here)
-        run: go test -race ./internal/state ./internal/supervisor ./internal/hass
+        run: go test -race -timeout 30m ./internal/state ./internal/supervisor ./internal/hass ./internal/notify ./internal/source ./internal/trigger ./internal/history
+  # The race detector on the packages test-linux's race step leaves out,
+  # in three parts that run side by side. Measured with -race on 4 CPUs
+  # (what a GitHub runner has), Go 1.27.4, ffmpeg and tesseract installed,
+  # in two runs, the second with three parts at once on one machine:
+  # drift 819 to 1436 s, ocr 671 to 800 s, the rest 383 to 450 s together
+  # (runner up to 266, demo up to 126, web up to 37, the others under 10
+  # each). -timeout 60m leaves drift, the slowest, about two and a half
+  # times its slowest run, and the others more.
+  race-more:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        packages:
+          - ./internal/drift
+          - ./internal/ocr
+          - ./internal/runner ./internal/web ./cmd/watchglass ./internal/config ./internal/demo ./internal/docscheck ./internal/fakeclock ./internal/health ./internal/imgproc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install runtime tools (integration paths)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
+      - name: Race
+        run: go test -race -timeout 60m ${{ matrix.packages }}
   test-windows:
     runs-on: windows-latest
     steps:
@@ -29,15 +58,77 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test (no ffmpeg/tesseract - exercises skip paths)
-        run: go test ./...
+        run: go test -timeout 20m ./...
         env:
           CGO_ENABLED: "0"
+  # The release ships macOS binaries; this is the one place they run.
+  test-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build and vet
+        run: |
+          go build ./...
+          go vet ./...
+        env:
+          CGO_ENABLED: "0"
+      - name: Test (no ffmpeg/tesseract - exercises skip paths)
+        run: go test -timeout 30m ./...
+        env:
+          CGO_ENABLED: "0"
+      - name: Demo mode for 20 s
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/watchglass" ./cmd/watchglass
+          cd "$RUNNER_TEMP"
+          ./watchglass -demo -listen 127.0.0.1:18083 > demo.log 2>&1 &
+          pid=$!
+          sleep 20
+          status=""
+          if kill -0 "$pid" 2> /dev/null; then
+            status="$(curl -s -o page.html -w "%{http_code}" http://127.0.0.1:18083/ || true)"
+          fi
+          kill "$pid" 2> /dev/null || true
+          wait "$pid" 2> /dev/null || true
+          echo "--- watchglass log ---"
+          cat demo.log
+          if [ "$status" != 200 ]; then
+            echo "::error::watchglass -demo was not answering after 20s (HTTP status '$status')"
+            exit 1
+          fi
+          if ! grep -q 'demo-scale' page.html; then
+            echo "::error::the demo page doesn't list the demo-scale watch"
+            exit 1
+          fi
+          if grep -q 'panic' demo.log; then
+            echo "::error::watchglass panicked in demo mode"
+            exit 1
+          fi
+          echo "watchglass -demo answered 200 after 20s"
   docker:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - name: Build image
         run: docker build -t watchglass:ci .
+      # The image's binary is built by the Dockerfile's Go, not the release
+      # workflow's, and the add-on and the demo run it: scan it too.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Go and known vulnerabilities in the image's binary
+        run: |
+          set -euo pipefail
+          id="$(docker create watchglass:ci)"
+          docker cp "$id:/usr/local/bin/watchglass" "$RUNNER_TEMP/watchglass-image"
+          docker rm "$id" > /dev/null
+          go version "$RUNNER_TEMP/watchglass-image"
+          go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -mode binary "$RUNNER_TEMP/watchglass-image"
       - name: Smoke test container
         run: |
           set -euo pipefail
@@ -82,8 +173,12 @@ jobs:
           docker run -d --name watchglass-demo -e WATCHGLASS_DEMO=1 \
             -p 127.0.0.1:18081:8080 watchglass:ci
           fired=""
+          # Save the page, then look in it: grep -q stops reading at the
+          # first match, and under pipefail curl's failed write after that
+          # makes a page bigger than the pipe's buffer read as not fired.
           for i in $(seq 1 75); do
-            if curl -fs http://127.0.0.1:18081/watch/demo-printer/live | grep -q 'tag-fired'; then
+            if curl -fs -o "$RUNNER_TEMP/demo-live.html" http://127.0.0.1:18081/watch/demo-printer/live &&
+              grep -q 'tag-fired' "$RUNNER_TEMP/demo-live.html"; then
               fired=1
               break
             fi

@@ -52,9 +52,19 @@ func (l *logs) has(sub string) bool {
 	return false
 }
 
+// testDSN is a new database for a test, without a journal file and
+// without waiting for the disk after each write. No test in this package
+// checks what a crash leaves behind, and on Windows opening the journal
+// and flushing it took nine tenths of the package's time.
+func testDSN(t *testing.T) string {
+	t.Helper()
+	path := filepath.ToSlash(filepath.Join(t.TempDir(), "t.db"))
+	return "file:" + path + "?_pragma=journal_mode(memory)&_pragma=synchronous(off)"
+}
+
 func openStore(t *testing.T) *history.Store {
 	t.Helper()
-	store, err := history.Open(filepath.Join(t.TempDir(), "t.db"))
+	store, err := history.Open(testDSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,6 +619,45 @@ func TestRestartWithoutNotifyURLsDoesNotRepeat(t *testing.T) {
 	}
 }
 
+// Giving a watch that has fired a stale_after (or changing it) keeps what
+// it knew: stale_after only says when Home Assistant shows the value as
+// unavailable, so the condition that still holds isn't sent again inside
+// its cooldown. Before, the watch started fresh and alerted once more.
+func TestStaleAfterAddedKeepsTheFire(t *testing.T) {
+	for _, tr := range []config.Trigger{
+		{Type: "numeric", Op: "gt", Threshold: 40, Confirm: 2, Cooldown: config.Duration(time.Hour)},
+		{Type: "ocr_match", Pattern: "(?i)fault", Confirm: 2, Cooldown: config.Duration(time.Hour)},
+	} {
+		t.Run(tr.Type, func(t *testing.T) {
+			g := newRig(t, openStore(t))
+			w := textWatch(tr)
+			text := "52"
+			if tr.Type == "ocr_match" {
+				text = "FAULT E4"
+			}
+			if ev := g.show(g.start(w), text, 2); !ev.Fired || g.sent() != 1 {
+				t.Fatalf("first run: %+v, %d alerts; want one fire", ev, g.sent())
+			}
+			for _, sa := range []time.Duration{5 * time.Minute, 15 * time.Minute, 0} {
+				g.now = g.now.Add(time.Minute)
+				w.StaleAfter = config.Duration(sa)
+				r := g.start(w)
+				for i := 0; i < 4; i++ {
+					if ev := g.show(r, text, 1); ev.Fired || ev.Pending != 0 {
+						t.Fatalf("stale_after %v, poll %d: %+v, want no fire and nothing building up", sa, i+1, ev)
+					}
+				}
+			}
+			if g.sent() != 1 {
+				t.Errorf("%d alerts after setting and changing stale_after, want still 1: %v", g.sent(), g.notifier.sent)
+			}
+			if g.logs.has("starts fresh") {
+				t.Errorf("the watch started fresh: %v", g.logs.lines)
+			}
+		})
+	}
+}
+
 // A fire time saved while the clock was ahead would hold every alert back
 // until that time plus the cooldown, on every restart. It is dropped.
 func TestRestartDropsAFireTimeInTheFuture(t *testing.T) {
@@ -692,6 +741,8 @@ func TestFingerprint(t *testing.T) {
 		"interval":     func(w *config.Watch) { w.Interval = config.Duration(time.Minute) },
 		"max_interval": func(w *config.Watch) { w.MaxInterval = config.Duration(time.Minute) },
 		"health_after": func(w *config.Watch) { w.HealthAfter = 9 },
+		// It only says when Home Assistant shows the value as unavailable.
+		"stale_after":  func(w *config.Watch) { w.StaleAfter = config.Duration(15 * time.Minute) },
 		"notify":       func(w *config.Watch) { w.Notify = nil },
 		"headers":      func(w *config.Watch) { w.Headers = []string{"X-Key: 1"} },
 		"tls_insecure": func(w *config.Watch) { w.TLSInsecure = true },

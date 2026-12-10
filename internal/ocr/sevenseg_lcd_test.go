@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand"
 	"runtime"
+	"runtime/debug"
 	"testing"
 )
 
@@ -295,14 +296,32 @@ func TestSevenSegSmallDigitsInABigBox(t *testing.T) {
 		}
 	}
 	big = withNoise(big, 4, 9)
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	got, _ := decode(t, big)
-	runtime.ReadMemStats(&after)
-	if got != "23.5" {
-		t.Errorf("read %q, want 23.5", got)
+	// The decoder keeps its work buffers in a sync.Pool, and every GC
+	// empties it, so what one reading allocates depends on when the last GC
+	// ran: about 15 MB with the buffers pooled, about 100 MB without, more
+	// when a GC lands in the middle of the reading. So each try empties the
+	// pool first and holds the GC off while it reads, and the least of
+	// three counts: now and then a reading still misses a buffer that sits
+	// in another processor's share of the pool.
+	mb := ^uint64(0)
+	for range 3 {
+		runtime.GC()
+		runtime.GC()
+		gc := debug.SetGCPercent(-1)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		got, _ := decode(t, big)
+		runtime.ReadMemStats(&after)
+		debug.SetGCPercent(gc)
+		if got != "23.5" {
+			t.Errorf("read %q, want 23.5", got)
+		}
+		mb = min(mb, (after.TotalAlloc-before.TotalAlloc)>>20)
 	}
-	if mb := (after.TotalAlloc - before.TotalAlloc) >> 20; mb > 120 {
+	// Under the race detector sync.Pool drops buffers at random on purpose,
+	// so the memory check fails about half the time there. The reading is
+	// still checked.
+	if !raceEnabled && mb > 120 {
 		t.Errorf("one reading allocated %d MB, want 120 or less", mb)
 	}
 }

@@ -150,7 +150,9 @@ func TestDashboardAndLiveSayWhatTheWatchDoesWithAQuestionMark(t *testing.T) {
 	s.reg.Add("printer", state.Sample{TS: time.Now(), Reading: "?", PNG: pngBytes(t)})
 	_, index = get(t, h, "/")
 	row = index[strings.Index(index, `data-label="Last reading"`):]
-	if !strings.Contains(row, `<span class="reading-sub" title="A digit wasn&#39;t read for sure, so the watch skips this reading and keeps its last state."><span aria-hidden="true">no digits read, </span>skipped</span>`) {
+	// The row's hover text is the Live panel's sentence: no digit was read
+	// at all, which a dark display explains, not one digit in doubt.
+	if !strings.Contains(row, `<span class="reading-sub" title="The seven-segment decoder couldn't read any digit, so the watch skips this reading and keeps its last state. That is expected while the display is dark or covered; otherwise tighten the region around the digits or adjust Binarize."><span aria-hidden="true">no digits read, </span>skipped</span>`) {
 		t.Errorf("an all-? reading on a numeric watch is unread and skipped; row:\n%s", row)
 	}
 	_, live = get(t, h, "/watch/printer/live")

@@ -35,10 +35,12 @@ const restoreFloor = 15 * time.Minute
 // doesn't: the display may have gone through a whole new event while
 // watchglass was off, and the restored fire time already holds a repeat
 // back until the cooldown ends, as it would have without the restart.
+// The slowest poll is max_interval, except on a watch that never slows
+// down (a counter with max_rise, PollsSteadily).
 func restoreWindow(w config.Watch) time.Duration {
 	d := restoreFloor
 	gap := time.Duration(w.Interval)
-	if m := time.Duration(w.MaxInterval); m > gap {
+	if m := time.Duration(w.MaxInterval); m > gap && !w.PollsSteadily() {
 		gap = m
 	}
 	if 2*gap > d {
@@ -52,9 +54,9 @@ func restoreWindow(w config.Watch) time.Duration {
 // for (trigger type, pattern, op, threshold). Saved trigger state is only
 // restored under the same fingerprint, so editing any of those starts the
 // watch fresh, and editing anything else (notify URLs, interval, confirm,
-// cooldown, headers, the Home Assistant unit, counter and max_rise, the
-// camera's password, a field the trigger type doesn't read, another
-// spelling of the same preprocess) does not.
+// cooldown, headers, stale_after, the Home Assistant unit, counter and
+// max_rise, the camera's password, a field the trigger type doesn't read,
+// another spelling of the same preprocess) does not.
 //
 // It hashes the whole watch with the fields that don't matter cleared,
 // rather than listing the ones that do, so a field added to config.Watch
@@ -65,7 +67,7 @@ func restoreWindow(w config.Watch) time.Duration {
 // appear, so adding such a field changes no existing watch's fingerprint.
 func Fingerprint(w config.Watch) string {
 	w.Name = ""
-	w.Interval, w.MaxInterval, w.HealthAfter = 0, 0, 0
+	w.Interval, w.MaxInterval, w.HealthAfter, w.StaleAfter = 0, 0, 0, 0
 	w.Notify, w.Headers, w.TLSInsecure = nil, nil, false
 	w.Unit, w.DeviceClass, w.Counter, w.MaxRise = "", "", false, 0
 	w.CheckMoves, w.MoveAlert = nil, false
@@ -118,6 +120,30 @@ func Fingerprint(w config.Watch) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// CarryState hands watch from's saved trigger state (when it last fired,
+// what it had settled on, whether that alert went out) to to, the same
+// watch with its box moved with the picture ("Move the box with it"). The
+// region is part of the fingerprint, so without this the restart would
+// start fresh and a condition that already fired would fire again inside
+// its cooldown; the box followed the camera, the question is the same. A
+// region changed by hand still starts fresh. Call it with the watch
+// stopped, before it starts again. A row about another question, or none,
+// is left alone.
+func CarryState(store *history.Store, from, to config.Watch) error {
+	if store == nil {
+		return nil
+	}
+	row, ok, err := store.LoadTriggerState(from.Name)
+	if err != nil || !ok {
+		return err
+	}
+	if fp := Fingerprint(from); fp == "" || row.Fingerprint != fp {
+		return nil
+	}
+	row.Fingerprint = Fingerprint(to)
+	return store.SaveTriggerState(to.Name, row)
+}
+
 // clockSlack is how far in the future a saved fire time may be before it
 // is taken as written under a wrong clock.
 const clockSlack = time.Minute
@@ -155,7 +181,13 @@ func (r *Runner) restoreState(now time.Time) {
 	if !row.LastFired.IsZero() && !row.Delivered {
 		// The registry still hears of the fire: it happened.
 		r.restoredFire = row.LastFired
-		r.logf("watch %s: its last alert (%s) may not have gone out, so a condition that still holds is reported again", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		// A change watch starting fresh takes its first reading as the one
+		// to compare with, so its alert is not raised again.
+		if t := r.watch.Trigger.Type; t == "ocr_changed" || t == "pixel_change" {
+			r.logf("watch %s: its last alert (%s) may not have gone out, and it isn't sent again: after a restart a change watch compares with its first new reading", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		} else {
+			r.logf("watch %s: its last alert (%s) may not have gone out, so a condition that still holds is reported again", name, row.LastFired.Format("2006-01-02 15:04:05"))
+		}
 		// The URLs that took it are not sent it again, while it is the
 		// same alert: the condition held when the state was last saved,
 		// and holds until the watch sees otherwise (Tick).
@@ -294,6 +326,9 @@ func (r *Runner) restoreHealth() {
 	if !ok || !h.Down {
 		return
 	}
+	// An older build saved the message without masking every form of
+	// password (one in the URL's path, loginpas=...), so mask it again.
+	h.Message = source.RedactText(h.Message)
 	r.restoredDown = &h
 }
 

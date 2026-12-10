@@ -16,8 +16,9 @@ Restart watchglass after adding it. Leave the block out for no auth, which is fi
 
 What the UI shows and hides:
 
-- A camera password is never shown on a watch's page: the source line reads `http://user:xxxxx@…`.
-- Notification URLs, tokens included, are shown in the watch's Notify box, because that's where they're edited. Everywhere else (delivery errors, the watch list, the log, test results) they're cut down to the service and host.
+- A camera password is masked on the watch's page (the source line reads `http://user:xxxxx@…`), in the watch list, and in the log lines and alerts about a camera that fails. That holds for a password in the query or the path, a token, and an `ffmpeg:` source's `-headers` value too ([sources.md](sources.md#logins)).
+- A source watchglass can't use at all, such as `rstp://` for `rtsp://`, stops it at start with a message that quotes only the start of the source (`unsupported source "rstp://..."`), so a password later in it doesn't show.
+- Notification URLs, tokens included, are shown in the watch's Notify box, because that's where they're edited. Everywhere else (delivery errors, the watch list, the log, test results, Home Assistant's Problem sensor) they're cut down to the service and host. Pushbullet, IFTTT, WeCom and Notifiarr keep the token where the host goes, so for them only the service shows: `pushbullet://•••`.
 
 ## Reaching it from other machines
 

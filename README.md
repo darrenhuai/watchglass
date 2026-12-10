@@ -15,19 +15,19 @@ You have a device whose only output is its screen: a boiler, a heat pump, a 3D p
 docker run --rm --pull always -p 127.0.0.1:8080:8080 -e WATCHGLASS_DEMO=1 ghcr.io/darrenhuai/watchglass
 ```
 
-Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it downloads again only when a newer release is out, and otherwise starts in a second or two (offline, leave out `--pull always`). Two demo watches fire about 25 seconds in; this clip is that run, and its ntfy alerts go to a local test receiver:
+Open http://127.0.0.1:8080. The first run downloads the image (about 240 MB); after that it starts in a few seconds (offline, drop `--pull always`). Three demo watches fire about 25 seconds in and a fourth counts a meter's kWh; this clip sets up such a counter:
 
-<img src="docs/demo.gif" width="640" alt="Setting up a watch in the watchglass web UI: the pattern (?i)print complete is typed in, a new box is drawn over a 3D printer's status line, Test this region reads PRINTING 34% at 95% confidence and says the condition isn't met yet, a test notification goes to an ntfy server (a local test receiver), the watch is saved, and when the screen changes to PRINT COMPLETE the watch shows FIRED · SENT">
+<img src="docs/demo.gif" width="640" alt="Setting up a meter in the watchglass web UI: a new watch on the built-in meter camera, the Meter or logger preset, a box drawn over the six amber digits, Test this region reading 04833.2 with every digit at 100%, Unit kWh, Device class energy (which makes it a counter), Max rise 1, Save, and the Live panel saying Counter 4833.5 kWh published">
 
 - **Draw, test, save.** Drag a box over the live frame and see what it reads before you save. No YAML.
-- **Reads the screen.** Seven-segment digits on LED, VFD and backlit displays (built-in decoder, no ssocr), text and fault codes (tesseract), or pixel change.
+- **Reads the screen.** Seven-segment digits and codes like E4 on LED, VFD and backlit displays (built-in decoder, no ssocr), printed text (tesseract), or pixel change.
 - **Confirms before it fires.** A reading has to hold for a few polls before it counts, a cooldown stops repeat pings, and a restart doesn't repeat an alert.
 - **Notifies anywhere.** ntfy, Discord, Telegram, Slack, Pushover, email and webhooks.
-- **Home Assistant if you want it.** Over MQTT, each watch is a device and a number is a sensor. Works with HA Container and Core; on HA OS there's an add-on.
-- **Tells you when the camera dies.** One "down" alert and one "back up" alert, even across a restart.
-- **Runs on what you have.** Snapshot URLs, MJPEG and RTSP, webcams, your own screen. No GPU. The demo uses about 27 MB of RAM in Docker on Linux; 12 watches reading every second or two used about 80 MB on Windows, not counting tesseract.
+- **Home Assistant if you want it.** Over MQTT, each watch is a device and a number is a sensor. A meter's total goes on the Energy dashboard, with a rise limit that holds back a misread digit. Works with HA Container and Core; on HA OS there's an add-on.
+- **Tells you when the camera dies or moves.** One "down" alert and one "back up" alert, even across a restart, and a warning when the camera gets bumped (an alert too, with `move_alert`).
+- **Runs on what you have.** Snapshot URLs, MJPEG and RTSP, webcams, your own screen. No GPU. The demo uses about 40 MB of RAM in Docker on Linux.
 
-No Docker? Unpack the [archive for your system](https://github.com/darrenhuai/watchglass/releases/latest) and run `watchglass -demo`.
+No Docker? Run `./watchglass -demo` in the unpacked [archive](https://github.com/darrenhuai/watchglass/releases/latest) (`.\watchglass -demo` in cmd).
 
 Gave up on Home Assistant's seven_segments/ssocr? [Moving over from ssocr](docs/recipes/from-seven-segments.md) maps your old settings to a watch.
 
@@ -66,11 +66,17 @@ Other services take the URL forms in [docs/notifications.md](docs/notifications.
 
 ## Screenshots
 
-![The watch list: three watches on the built-in demo cameras, their last readings and when each fired, and Home Assistant: connected in the top bar](docs/img/dashboard.png)
+![The watch list: four watches on the built-in demo cameras, a printer showing PRINT COMPLETE, a scale at 25.3 with its value in kg, a house meter reading 04822.1 with its counter at 4822 kWh, and a boiler showing E4, three of them fired seconds ago, and Home Assistant: connected in the top bar](docs/img/dashboard.png)
 
-![A watch's detail page: a box over PRINT COMPLETE on a printer screen, a Test result that reads it at 96% confidence and says the condition is met, and the trigger settings](docs/img/region-editor.png)
+![A boiler's two-digit panel showing E4: Letters is ticked, the pattern is ^E4$, and Test this region reads E4 with both characters at 100% and says the condition is met](docs/img/fault-code.png)
 
-![The seven-segment reader on an LED scale: Test reads 25.3, each digit at 100% confidence, above the threshold of 25](docs/img/sevenseg.png)
+![A meter counter's Live panel holding back a misread: the display reads 05821.3, the counter stays at 4821.3 kWh, the panel says 5821.3 kWh is 1000 above the last value in one reading, with a button to accept 5821.3 kWh as the new value](docs/img/held-back.png)
+
+![A meter whose camera moved: the Live panel says the picture around the box moved about 16 px right and 7 px down, with the buttons Move the box with it and The new position is fine](docs/img/camera-moved.png)
+
+![A watch's detail page: a box over PRINT COMPLETE on a printer screen, a Test result that reads it at 96% confidence and says the condition is met, and the trigger settings with the Gate section](docs/img/region-editor.png)
+
+![The seven-segment reader on an LED scale: Test reads 25.3, each digit at 100% confidence, above the threshold of 25, with Letters left off under the sevenseg engine](docs/img/sevenseg.png)
 
 ## Recipes
 
@@ -94,7 +100,7 @@ A device's own port, radio or API beats any camera:
 | Questions about what a camera sees | [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) |
 | Digits, status text or fault codes on a screen, with alerts | watchglass |
 
-watchglass reads lit digits best. On reflective LCDs, which most utility meters have, it read 16 of 28 real photos right, so press **Test this region** before a meter goes on the [Energy dashboard](docs/recipes/meter-energy-dashboard.md). Not for life-safety or medical devices.
+watchglass reads lit digits best. On reflective LCDs, which most utility meters have, it read 17 of 28 real photos right, so press **Test this region** before a meter goes on the [Energy dashboard](docs/recipes/meter-energy-dashboard.md). Not for life-safety or medical devices.
 
 ## Documentation
 

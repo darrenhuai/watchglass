@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"regexp"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,6 +95,12 @@ type Runner struct {
 	// crashes is the current run of crashes (crashed, endTick).
 	crashes crashRun
 
+	// OnReport, when set, hears the watch's Report (report.go) after a
+	// poll that changed it, and after the first. Keep it fast: it runs on
+	// the poll goroutine.
+	OnReport func(rp Report)
+	rep      reporter
+
 	// outbox feeds the sender goroutine Run starts, so a slow or dead
 	// notification service never holds up the next poll. nil outside Run
 	// (Tick driven directly, as the tests do): alerts are then sent inline.
@@ -118,6 +127,16 @@ type Runner struct {
 	// moved (drift.go); isMoved mirrors its verdict, for cond.
 	Drift   *drift.Tracker
 	isMoved bool
+	// OnSlow, when set, hears the slow-poll warning (slow.go) when it
+	// changes: the warning, the same warning with a new figure for how
+	// long polls take, or "" when polls fit the interval again. It runs
+	// on the poll goroutine; keep it fast.
+	OnSlow func(msg string)
+	slow   slowPolls
+	// failLog keeps a watch that can't poll (a camera switched off for
+	// the night) from logging a line every poll.
+	failLog failLog
+
 	// resendTaken is the notify URLs (by urlKey) that took the last
 	// fire's alert before the restart, when the rest hadn't and the
 	// condition still held at the stop: the first fire after the restart
@@ -192,9 +211,13 @@ func New(w config.Watch, src source.Source, engine ocr.Engine, notifier notify.N
 		store: store, eval: eval, logf: logf,
 		health: health.New(w.HealthAfter), baseIvl: base, maxIvl: time.Duration(w.MaxInterval),
 		wake: make(chan struct{}, 1), clock: realClock{}}
+	// The evaluator reads the runner's clock (a counter times a rise by
+	// it), which a test can swap for internal/fakeclock before Run.
+	eval.Now = func() time.Time { return r.clock.Now() }
 	if err := r.setupGate(); err != nil {
 		return nil, err
 	}
+	r.restoreClean(time.Now())
 	r.restoreState(time.Now())
 	r.restoreHealth()
 	r.restoreCounter()
@@ -284,7 +307,11 @@ func (r *Runner) Run(ctx context.Context) {
 				r.endTick()
 			}
 		case err != nil && ctx.Err() == nil:
-			r.logf("watch %s: %v", r.watch.Name, err)
+			if line, ok := r.failLog.failed(err, r.clock.Now()); ok {
+				r.logf("watch %s: %s", r.watch.Name, line)
+			}
+		case err == nil:
+			r.failLog = failLog{}
 		}
 		changed := r.pollChanged(ev, err, lastReading)
 		lastReading = ev.Reading
@@ -305,13 +332,101 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
+// fireBody is the body of a fire's alert. It names the watch too: a
+// plain webhook (generic without ?template=json) gets only the body, and
+// "pattern matched: PRINT COMPLETE" alone doesn't say which printer. A
+// numeric watch's reason already has the number ("value 64 crossed
+// threshold"), so the body adds the threshold and puts the text read in
+// brackets: "flow-temp: value 64 crossed threshold 60 (read 64.0)", not
+// "...threshold: 64.0", which reads as if 64.0 were the threshold.
+func fireBody(w config.Watch, ev trigger.Event) string {
+	if w.Trigger.Type == "numeric" {
+		return fmt.Sprintf("%s: %s %s (read %s)", w.Name, ev.Reason, strconv.FormatFloat(w.Trigger.Threshold, 'f', -1, 64), ev.Reading)
+	}
+	return fmt.Sprintf("%s: %s: %s", w.Name, ev.Reason, ev.Reading)
+}
+
+// failLogEvery is how often a watch whose polls keep failing with the
+// same error says so again.
+const failLogEvery = 10 * time.Minute
+
+// failLog decides which failed polls are logged: the first of a spell of
+// failures, one whose error reads differently from the last one logged,
+// and then one every failLogEvery while it stays the same ("still no
+// frame after 10 min: ..."). A poll that reads ends the spell; the health
+// tracker logs the stream coming back, as before.
+type failLog struct {
+	failing  bool
+	since    time.Time // the spell's first failure
+	text     string    // the error last logged, as errKey has it
+	loggedAt time.Time
+}
+
+// localEnd matches the local end of a connection in a Go network error,
+// "127.0.0.1:57547->" in "read tcp 127.0.0.1:57547->127.0.0.1:9536:
+// wsarecv: An existing connection was forcibly closed by the remote
+// host" ("[::1]:57547->" over IPv6). Its port is a new one on every
+// connection, so a camera that resets each one would otherwise read as a
+// new error every poll.
+var localEnd = regexp.MustCompile(`(\[[0-9A-Za-z:.%_-]*\]|[0-9]{1,3}(\.[0-9]{1,3}){3}):[0-9]+->`)
+
+// ffmpegAddr matches the memory address in an ffmpeg log prefix,
+// "0x55d0c0a1b2c0" in "[rtsp @ 0x55d0c0a1b2c0]". Every ffmpeg run has its
+// own, so a camera that fails the same way each poll would otherwise read
+// as a new error every poll.
+var ffmpegAddr = regexp.MustCompile(`(\[[^\]@\s]+ @ )(?:0x)?[0-9A-Fa-f]+\]`)
+
+// noFrameTail matches what ffmpeg had printed when a grab ran out of
+// time, the brackets at the end of "ffmpeg: no frame from rtsp://cam/ in
+// 20s: context deadline exceeded (...)". For a stream ffmpeg can't decode
+// that differs with every poll: which frames it saw, and their numbers.
+var noFrameTail = regexp.MustCompile(`(?s)(ffmpeg: no frame from .+?: context deadline exceeded) \(.*`)
+
+// errKey is the error text failLog compares: text with the local end of
+// a connection (localEnd), ffmpeg's addresses (ffmpegAddr) and what it
+// printed before a grab ran out of time (noFrameTail) left out. The
+// camera's own address and the time limit stay, so a source moved to
+// another camera still reads as a new error. The line that is logged has
+// the whole text.
+func errKey(text string) string {
+	text = noFrameTail.ReplaceAllString(text, "${1}")
+	text = ffmpegAddr.ReplaceAllString(text, "${1}]")
+	return localEnd.ReplaceAllString(text, "->")
+}
+
+// failed returns the line to log for a poll that failed with err at now,
+// and false when it is a repeat to leave out.
+func (f *failLog) failed(err error, now time.Time) (string, bool) {
+	text := err.Error()
+	key := errKey(text)
+	switch {
+	case !f.failing:
+		f.failing, f.since = true, now
+	case key != f.text:
+	case now.Sub(f.loggedAt) >= failLogEvery:
+		f.text, f.loggedAt = key, now
+		what := "reading"
+		if strings.HasPrefix(text, "grab: ") {
+			what = "frame"
+		}
+		return fmt.Sprintf("still no %s after %s: %s", what, waitText(now.Sub(f.since).Round(time.Minute)), text), true
+	default:
+		return "", false
+	}
+	f.text, f.loggedAt = key, now
+	return text, true
+}
+
 // Tick performs one poll cycle and returns the trigger event it produced
 // (the zero Event when the poll produced no evaluation, e.g. the pixel
 // baseline frame). Exported so tests can drive it deterministically.
 func (r *Runner) Tick(ctx context.Context) (trigger.Event, error) {
+	start := r.clock.Now()
 	ev, err := r.tick(ctx)
 	r.endTick()
+	r.notePollTime(r.clock.Now().Sub(start), err)
 	r.noteCondition()
+	r.noteReport(ctx, ev, err)
 	if r.resendTaken != nil {
 		// The condition was seen clear before it fired again: the next
 		// fire is news, for every URL.
@@ -414,11 +529,8 @@ func (r *Runner) tick(ctx context.Context) (trigger.Event, error) {
 		}
 	}
 	if ev.Fired {
-		// The body names the watch too: a plain webhook (generic without
-		// ?template=json) gets only the body, and "pattern matched — PRINT
-		// COMPLETE" alone doesn't say which printer.
 		a := alert{ts: at, kind: "fired", title: fmt.Sprintf("watchglass: %s", r.watch.Name),
-			body:  fmt.Sprintf("%s: %s — %s", r.watch.Name, ev.Reason, ev.Reading),
+			body:  fireBody(r.watch, ev),
 			fired: r.eval.State().LastFired, skip: r.resendTaken}
 		r.resendTaken = nil
 		if _, ok := r.notifier.(notify.ImageSender); ok {
@@ -464,18 +576,22 @@ func (r *Runner) read(ctx context.Context, img image.Image) (ev trigger.Event, c
 	var (
 		text   string
 		unsure bool
+		points string
 	)
 	if d, ok := r.engine.(ocr.DetailedEngine); ok && r.watch.Engine == "sevenseg" {
 		var words []ocr.Word
 		text, words, err = d.RecognizeWords(ctx, prepped)
 		unsure = ocr.HasUnsureDigit(text, words)
+		points = ocr.MissedPoints(text, words)
 	} else {
 		text, err = r.engine.Recognize(ctx, prepped)
 	}
 	if err != nil {
 		return trigger.Event{}, crop, false, err
 	}
-	return r.eval.ObserveRead(text, unsure), crop, false, nil
+	ev = r.eval.ObserveRead(text, unsure)
+	ev.Points = points
+	return ev, crop, false, nil
 }
 
 // raise sends an alert, or says why it isn't sent. Under Run it only queues
@@ -530,7 +646,7 @@ func (r *Runner) report(d Delivery) {
 // it must never manufacture a Down transition — and the notification, MQTT
 // "offline", and registry verdict that fan out from one — on the way out.
 func (r *Runner) pollFailed(ctx context.Context, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.endedWithConsole(ctx, err) {
 		return err
 	}
 	if hev, changed := r.health.Failure(err); changed {
@@ -544,6 +660,36 @@ func (r *Runner) pollFailed(ctx context.Context, err error) error {
 		}
 	}
 	return err
+}
+
+// statusControlCExit is the exit code Windows gives a program that a
+// console event ended: Ctrl+C, Ctrl+Break or closing its window.
+const statusControlCExit = 0xC000013A
+
+// consoleExitGrace is how long endedWithConsole waits for the watch's
+// context to end.
+const consoleExitGrace = 2 * time.Second
+
+// endedWithConsole reports whether err is a child (ffmpeg, tesseract,
+// rapidocr) that a console event ended while watchglass itself was
+// stopping. The same event stops watchglass, but the child can die first,
+// before ctx has been cancelled, and its failure would then count as a
+// real one on the way out: a false "down" alert, and a "recovered" one
+// on the next start. Children run on a console of their own (ownConsole
+// in source and ocr), so this is the second guard: it waits a moment for
+// ctx to end, and a child ended that way while watchglass carries on still
+// counts.
+func (r *Runner) endedWithConsole(ctx context.Context, err error) bool {
+	var exit interface{ ExitCode() int }
+	if !errors.As(err, &exit) || uint32(exit.ExitCode()) != statusControlCExit {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return true
+	case <-r.clock.After(consoleExitGrace):
+		return false
+	}
 }
 
 // pollSucceeded records a poll that produced a reading.

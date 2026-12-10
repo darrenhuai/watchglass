@@ -1338,14 +1338,14 @@ func TestEngineNoteAndTriggerLabels(t *testing.T) {
 			t.Errorf("triggerLabel(%q) = %q, want %q", typ, got, want)
 		}
 	}
-	// The Type options carry "id — label" as text and data-label (app.js
+	// The Type options carry "id: label" as text and data-label (app.js
 	// rebuilds the text from it), and the index pill titles the id.
 	s, _ := newTestServer(t)
 	_, body := get(t, s.Handler(), "/watch/printer")
 	for _, want := range []string{
-		`data-label="pixel_change — pixels change">pixel_change — pixels change</option>`,
-		`data-label="ocr_match — text matches pattern"`, `>ocr_match — text matches pattern</option>`,
-		`data-label="numeric — number vs threshold"`, `>numeric — number vs threshold</option>`,
+		`data-label="pixel_change: pixels change">pixel_change: pixels change</option>`,
+		`data-label="ocr_match: text matches pattern"`, `>ocr_match: text matches pattern</option>`,
+		`data-label="numeric: number vs threshold"`, `>numeric: number vs threshold</option>`,
 		`<label for="f-op">Compare</label>`, `<option value="" selected>choose…</option>`, `<option value="gt" >above (gt)</option>`, `<option value="lt" >below (lt)</option>`,
 		`<label for="f-confirm">Confirm after</label>`, `<label for="f-health">Down after</label>`,
 		`<p id="confirm-help" class="field-hint">`, `<p id="cooldown-help" class="field-hint">`, `<p id="interval-help" class="field-hint">`, `<p id="max-interval-help" class="field-hint">`, `<p id="health-help" class="field-hint">`,
@@ -1735,7 +1735,7 @@ func TestDetailRendersRapidOCROption(t *testing.T) {
 	if strings.Contains(line, "selected") {
 		t.Errorf("rapidocr must not be selected for the default engine: %q", line)
 	}
-	if !strings.HasSuffix(line, ">rapidocr — text (not installed)") {
+	if !strings.HasSuffix(line, ">rapidocr: text (not installed)") {
 		t.Errorf("rapidocr option should say what it is and that it is missing: %q", line)
 	}
 	if !strings.Contains(body, `data-rapidocr="0"`) {
@@ -1847,10 +1847,10 @@ func TestDetailRapidOCRWatchUnlockedWithRapidOCRAndNoTesseract(t *testing.T) {
 	if !strings.Contains(body, `<p id="engine-note" class="field-hint engine-note" hidden></p>`) {
 		t.Errorf("the note element should render hidden for app.js; body:\n%s", body)
 	}
-	if line := optionLine(t, body, "tesseract"); !strings.HasSuffix(line, ">tesseract — text (not installed)") {
+	if line := optionLine(t, body, "tesseract"); !strings.HasSuffix(line, ">tesseract: text (not installed)") {
 		t.Errorf("the tesseract option should say it is not installed: %q", line)
 	}
-	if line := optionLine(t, body, "rapidocr"); !strings.HasSuffix(line, ">rapidocr — text, harder cases") {
+	if line := optionLine(t, body, "rapidocr"); !strings.HasSuffix(line, ">rapidocr: text, harder cases") {
 		t.Errorf("the rapidocr option should not claim to be missing: %q", line)
 	}
 	// A pixel_change watch on rapidocr shows the Engine row (tesseract is
@@ -1923,7 +1923,7 @@ func TestDetailRapidOCRWatchWithoutEitherEngine(t *testing.T) {
 				t.Errorf("%s: tesseract note claims %q for a rapidocr-locked watch; body:\n%s", trig.Type, wrong, body)
 			}
 		}
-		for _, want := range []string{"rapidocr isn&#39;t available on this box", "pip install rapidocr onnxruntime", ">tesseract — text (not installed)</option>", ">rapidocr — text (not installed)</option>"} {
+		for _, want := range []string{"rapidocr isn&#39;t available on this box", "pip install rapidocr onnxruntime", ">tesseract: text (not installed)</option>", ">rapidocr: text (not installed)</option>"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: body should contain %q; body:\n%s", trig.Type, want, body)
 			}

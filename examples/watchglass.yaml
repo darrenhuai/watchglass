@@ -68,7 +68,7 @@ watches:
     # tesseract and no preprocessing. Omit engine (or say tesseract) for
     # printed text, one line per watch; say rapidocr for text tesseract
     # misreads or several lines (needs python with
-    # `pip install rapidocr onnxruntime`; ~3 s per read).
+    # `pip install rapidocr onnxruntime`; about 4 s per read).
     engine: sevenseg
     trigger:
       type: numeric
@@ -86,7 +86,7 @@ watches:
       - ntfy://ntfy.sh/my-lab-topic
 
 # How many days of readings to keep (default 30; -1 = forever). Roughly
-# 8 MB/day per watch at a 2s poll interval (scales with interval and watch
+# 4 MB a day per watch at a 2s poll interval (scales with interval and watch
 # count), worth knowing before sizing onto e.g. an SD card.
 # history_days: 30
 
@@ -96,8 +96,9 @@ watches:
 #   password: change-me
 
 # Optional: publish every watch to Home Assistant via MQTT auto-discovery.
-# Each watch appears as a device with Reading, Health, Motion and Snapshot
-# entities, plus a Value sensor for numeric watches; no HA YAML needed.
+# Each watch appears as a device with Reading, Health, Problem, Motion and
+# Snapshot entities (a value watch has no Motion or Snapshot), plus a Value
+# sensor on numeric and value watches; no HA YAML needed.
 # The top of every page shows whether the broker is connected. Changes to
 # this block need a restart. Omit the block to disable.
 # mqtt:

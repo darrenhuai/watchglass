@@ -9,15 +9,22 @@
     </span>
   </div>
   <p class="source-line muted mono">{{redact .Watch.Source}}{{if .Watch.TLSInsecure}} <span class="source-flag" title="tls_insecure: this watch accepts the camera's HTTPS certificate without checking it">certificate not checked</span>{{end}}</p>
+  {{/* Home Assistant gets each watch under an ID made from its name
+       (hass.Slug). A watch whose name gives the same ID as one before it
+       in the file is left out; a config.yaml can have such a pair, Create
+       can't make one. Amber like the position warning: the watch runs. */}}
+  {{with .HASkip}}<div id="ha-skip" class="drift-warn" role="note"><p class="drift-text">Home Assistant doesn't get this watch. Its name gives the same ID, <span class="mono">{{.Slug}}</span>, as the watch <a href="{{watchURL $.Base .Owner ""}}">{{.Owner}}</a>, which comes first in {{$.ConfigFile}} and keeps it. Home Assistant's ID for a watch is its name in lower case, keeping only a to z, 0 to 9, _ and -, with one dash in place of anything else between them. To send this one, give it a name whose ID differs, for example with a Latin word or another number: change it in {{$.ConfigFile}} and restart watchglass, or create it again under that name.</p></div>{{end}}
   {{/* The error in a sentence, with the full chain one click away. app.js
        keeps both in step with the Live poll (data-summary/data-message).
-       The sentence is clamped to two lines; its title carries the whole. */}}
-  <div id="status-detail" class="status-detail"{{if ne .Status.State "error"}} hidden{{end}}>
-    <p class="status-summary" title="{{shortErr .Status.Message}}">{{shortErr .Status.Message}}</p>
+       The sentence is clamped to two lines; its title carries the whole.
+       A watch that is stopped because its last start failed says why here
+       too, whole and with no detail behind it: it says what to fix. */}}
+  <div id="status-detail" class="status-detail{{if eq .Status.State "stopped"}} status-detail-stopped{{end}}"{{if not .Status.Summary}} hidden{{end}}>
+    <p class="status-summary" title="{{.Status.Summary}}">{{.Status.Summary}}</p>
     {{/* Advice the summary can't carry in two lines (errHint): for now, a
          refused 127.0.0.1 camera from inside Docker or WSL. */}}
     <p class="status-hint"{{if not (errHint .Status.Message)}} hidden{{end}}>{{errHint .Status.Message}}</p>
-    <details class="tech-detail">
+    <details class="tech-detail"{{if not .Status.Message}} hidden{{end}}>
       <summary>Technical detail</summary>
       <p class="tech-raw mono">{{.Status.Message}}</p>
     </details>
@@ -97,19 +104,19 @@
       <div class="region-manual-grid">
         <div class="field-row">
           <label for="m-x">Left</label>
-          <input id="m-x" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">
+          <input id="m-x" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">
         </div>
         <div class="field-row">
           <label for="m-y">Top</label>
-          <input id="m-y" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">
+          <input id="m-y" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">
         </div>
         <div class="field-row">
           <label for="m-w">Width</label>
-          <input id="m-w" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">
+          <input id="m-w" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">
         </div>
         <div class="field-row">
           <label for="m-h">Height</label>
-          <input id="m-h" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0–1" aria-describedby="region-manual-error">
+          <input id="m-h" type="number" step="any" min="0" max="1" inputmode="decimal" placeholder="0 to 1" aria-describedby="region-manual-error">
         </div>
       </div>
       <p id="region-manual-error" class="field-error" aria-live="polite"></p>
@@ -194,9 +201,9 @@
         <div class="field-row{{if .Form.Err "engine"}} field-invalid{{end}}{{if eq .Watch.Trigger.Type "pixel_change"}} is-unused{{end}}" id="row-engine">
           <label for="f-engine">Engine</label>
           <select id="f-engine" name="engine"{{if $blocked}} class="needs-engine"{{end}}{{with .Form.Err "engine"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "engine"}}err-engine {{end}}engine-note" data-tesseract="{{if .TesseractAvailable}}1{{else}}0{{end}}" data-rapidocr="{{if .RapidOCRAvailable}}1{{else}}0{{end}}" data-tesseract-install="{{.TesseractInstall}}">
-            <option value="tesseract" {{if $onTess}}selected{{end}}>tesseract — text{{if not .TesseractAvailable}} (not installed){{end}}</option>
-            <option value="sevenseg" {{if eq .Watch.Engine "sevenseg"}}selected{{end}}>sevenseg — seven-segment digits</option>
-            <option value="rapidocr" {{if $onRapid}}selected{{end}}>rapidocr — text{{if .RapidOCRAvailable}}, harder cases{{else}} (not installed){{end}}</option>
+            <option value="tesseract" {{if $onTess}}selected{{end}}>tesseract: text{{if not .TesseractAvailable}} (not installed){{end}}</option>
+            <option value="sevenseg" {{if eq .Watch.Engine "sevenseg"}}selected{{end}}>sevenseg: seven-segment digits</option>
+            <option value="rapidocr" {{if $onRapid}}selected{{end}}>rapidocr: text{{if .RapidOCRAvailable}}, harder cases{{else}} (not installed){{end}}</option>
           </select>
           {{with .Form.Err "engine"}}<p id="err-engine" class="field-error">{{.}}</p>{{end}}
           {{/* Engine comes before Type: it says what kind of screen this is
@@ -231,7 +238,7 @@
         <div class="field-row{{if .Form.Err "ttype"}} field-invalid{{end}}">
           <label for="f-ttype">Type</label>
           <select id="f-ttype" name="ttype"{{if $blocked}} class="needs-engine"{{end}}{{with .Form.Err "ttype"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "ttype"}}err-ttype {{end}}ttype-help">
-            <option value="pixel_change" {{if eq .Watch.Trigger.Type "pixel_change"}}selected{{end}} data-label="pixel_change — {{trigLabel "pixel_change"}}">pixel_change — {{trigLabel "pixel_change"}}</option>
+            <option value="pixel_change" {{if eq .Watch.Trigger.Type "pixel_change"}}selected{{end}} data-label="pixel_change: {{trigLabel "pixel_change"}}">pixel_change: {{trigLabel "pixel_change"}}</option>
             {{/* The watch's current type is never disabled, even without an
                  engine: a disabled option is left out of the form's entry
                  list, so the save would carry no ttype at all and be
@@ -240,10 +247,10 @@
                  tesseract. Kept enabled, it saves as before; the locked
                  suffix goes on the other options only, and the engine note
                  explains the selected one. */}}
-            <option value="ocr_match" {{if eq .Watch.Trigger.Type "ocr_match"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_match")}}disabled{{end}} data-label="ocr_match — {{trigLabel "ocr_match"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_match — {{trigLabel "ocr_match"}}{{if ne .Watch.Trigger.Type "ocr_match"}}{{$needs}}{{end}}</option>
-            <option value="ocr_changed" {{if eq .Watch.Trigger.Type "ocr_changed"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_changed")}}disabled{{end}} data-label="ocr_changed — {{trigLabel "ocr_changed"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_changed — {{trigLabel "ocr_changed"}}{{if ne .Watch.Trigger.Type "ocr_changed"}}{{$needs}}{{end}}</option>
-            <option value="numeric" {{if eq .Watch.Trigger.Type "numeric"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "numeric")}}disabled{{end}} data-label="numeric — {{trigLabel "numeric"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>numeric — {{trigLabel "numeric"}}{{if ne .Watch.Trigger.Type "numeric"}}{{$needs}}{{end}}</option>
-            <option value="value" {{if eq .Watch.Trigger.Type "value"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "value")}}disabled{{end}} data-label="value — {{trigLabel "value"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>value — {{trigLabel "value"}}{{if ne .Watch.Trigger.Type "value"}}{{$needs}}{{end}}</option>
+            <option value="ocr_match" {{if eq .Watch.Trigger.Type "ocr_match"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_match")}}disabled{{end}} data-label="ocr_match: {{trigLabel "ocr_match"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_match: {{trigLabel "ocr_match"}}{{if ne .Watch.Trigger.Type "ocr_match"}}{{$needs}}{{end}}</option>
+            <option value="ocr_changed" {{if eq .Watch.Trigger.Type "ocr_changed"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "ocr_changed")}}disabled{{end}} data-label="ocr_changed: {{trigLabel "ocr_changed"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>ocr_changed: {{trigLabel "ocr_changed"}}{{if ne .Watch.Trigger.Type "ocr_changed"}}{{$needs}}{{end}}</option>
+            <option value="numeric" {{if eq .Watch.Trigger.Type "numeric"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "numeric")}}disabled{{end}} data-label="numeric: {{trigLabel "numeric"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>numeric: {{trigLabel "numeric"}}{{if ne .Watch.Trigger.Type "numeric"}}{{$needs}}{{end}}</option>
+            <option value="value" {{if eq .Watch.Trigger.Type "value"}}selected{{end}} {{if and $locked (ne .Watch.Trigger.Type "value")}}disabled{{end}} data-label="value: {{trigLabel "value"}}"{{if not .TesseractAvailable}} data-needs-tesseract="1"{{end}}{{if not .RapidOCRAvailable}} data-needs-rapidocr="1"{{end}}>value: {{trigLabel "value"}}{{if ne .Watch.Trigger.Type "value"}}{{$needs}}{{end}}</option>
           </select>
           {{with .Form.Err "ttype"}}<p id="err-ttype" class="field-error">{{.}}</p>{{end}}
           {{/* What the selected type does; app.js (TRIGGER_HELP) fills it. */}}
@@ -251,9 +258,11 @@
         </div>
         <div class="field-row{{if .Form.Err "pattern"}} field-invalid{{end}}" id="row-pattern">
           <label for="f-pattern">Pattern</label>
-          <input id="f-pattern" name="pattern" value="{{.Watch.Trigger.Pattern}}" placeholder="e.g. (?i)print complete" spellcheck="false" autocapitalize="off"{{with .Form.Err "pattern"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "pattern"}}err-pattern {{end}}pattern-help">
+          <input id="f-pattern" name="pattern" value="{{.Watch.Trigger.Pattern}}" placeholder="{{patternHolder .Watch.Trigger.Type}}" spellcheck="false" autocapitalize="off"{{with .Form.Err "pattern"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "pattern"}}err-pattern {{end}}pattern-help">
           {{with .Form.Err "pattern"}}<p id="err-pattern" class="field-error">{{.}}</p>{{end}}
-          {{/* Per type (patternHelp in formview.go; app.js PATTERN_HELP). */}}
+          {{/* Per type, the hint and the box's example (patternHelp and
+               patternPlaceholder in formview.go; app.js PATTERN_HELP and
+               PATTERN_PLACEHOLDER). */}}
           <p id="pattern-help" class="field-hint">{{patternHelp .Watch.Trigger.Type}}</p>
         </div>
         {{/* Compare keeps name="op" and the gt/lt values: they are the
@@ -334,7 +343,7 @@
            (data-units, config.DeviceClassUnits); a class takes only the
            units HA accepts for it. */}}
       <fieldset id="fs-ha"{{if not (hasValue .Watch.Trigger.Type)}} hidden{{end}}>
-        <legend>Home Assistant <span class="legend-note">{{if .MQTT}}sent with the number over MQTT{{else}}used once {{.ConfigFile}} has an mqtt: block{{end}}</span></legend>
+        <legend>Home Assistant <span class="legend-note">{{if .HASkip}}not sent: <a href="#ha-skip">another watch has this watch's ID</a>{{else if .MQTT}}sent with the number over MQTT{{else}}used once {{.ConfigFile}} has an mqtt: block{{end}}</span></legend>
         <div class="field-row{{if .Form.Err "unit"}} field-invalid{{end}}">
           <label for="f-unit">Unit</label>
           <input class="control-short mono" id="f-unit" name="unit" value="{{.Watch.Unit}}" list="unit-list" maxlength="16" placeholder="e.g. °C" spellcheck="false" autocapitalize="off"{{with .Form.Err "unit"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "unit"}}err-unit {{end}}unit-help">
@@ -374,7 +383,7 @@
           <label for="f-maxrise">Max rise</label>
           <input class="control-short" id="f-maxrise" name="max_rise" type="number" step="any" min="0" value="{{.Form.Val "max_rise" (or (and .Watch.MaxRise (printf "%v" .Watch.MaxRise)) "")}}" placeholder="no limit"{{with .Form.Err "max_rise"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "max_rise"}}err-max-rise {{end}}maxrise-help">
           {{with .Form.Err "max_rise"}}<p id="err-max-rise" class="field-error">{{.}}</p>{{end}}
-          <p id="maxrise-help" class="field-hint">The most the number can go up between two readings, in its unit. A bigger rise is held until 2 × Confirm − 1 readings in a row agree, so one misread digit never reaches the total. Empty for no limit.</p>
+          <p id="maxrise-help" class="field-hint">The most the number can go up between two readings, in its unit. A bigger rise is held until 2 × Confirm − 1 readings in a row agree, and a far bigger one in a single reading until you accept it, so most misread digits are held back. A rise of more than 100 times Max rise always waits for Accept. Empty for no limit.</p>
         </div>
       </fieldset>
       {{/* Watch-level timing (config.Watch, not the trigger): how often the
@@ -391,13 +400,24 @@
           <label for="f-maxinterval">Max interval</label>
           <input class="control-short" id="f-maxinterval" name="max_interval" value="{{.Form.Val "max_interval" (or (and .Watch.MaxInterval (dur .Watch.MaxInterval)) "")}}" placeholder="off" autocapitalize="off" pattern="0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+" title="Empty for off, or a duration at least as long as Interval, like 10m" spellcheck="false"{{with .Form.Err "max_interval"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "max_interval"}}err-max-interval {{end}}max-interval-help">
           {{with .Form.Err "max_interval"}}<p id="err-max-interval" class="field-error">{{.}}</p>{{end}}
-          <p id="max-interval-help" class="field-hint">Slow polling down to this while nothing changes. Blank = fixed interval.</p>
+          <p id="max-interval-help" class="field-hint">Slow polling down to this while nothing changes. Blank = fixed interval. A counter with Max rise always polls at Interval.</p>
         </div>
         <div class="field-row{{if .Form.Err "health_after"}} field-invalid{{end}}">
           <label for="f-health">Down after</label>
           <input class="control-short" id="f-health" name="health_after" type="number" min="1" step="1" value="{{.Form.Val "health_after" (printf "%d" .Watch.HealthAfter)}}" placeholder="3"{{with .Form.Err "health_after"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "health_after"}}err-health-after {{end}}health-help">
           {{with .Form.Err "health_after"}}<p id="err-health-after" class="field-error">{{.}}</p>{{end}}
           <p id="health-help" class="field-hint">Failed grabs in a row before the stream is marked down (one notification).</p>
+        </div>
+        {{/* stale_after (config/stale.go): how long without a clean reading
+             before the watch says so, and Home Assistant (with an mqtt:
+             block) shows the value as unavailable. pixel_change
+             reads nothing, so it is hidden and disabled there (app.js does
+             the same when the type changes) and the save drops it. */}}
+        <div class="field-row{{if .Form.Err "stale_after"}} field-invalid{{end}}" id="row-staleafter"{{if eq .Watch.Trigger.Type "pixel_change"}} hidden{{end}}>
+          <label for="f-staleafter">Stale after</label>
+          <input class="control-short" id="f-staleafter" name="stale_after" value="{{.Form.Val "stale_after" (or (and .Watch.StaleAfter (dur .Watch.StaleAfter)) "")}}" placeholder="off" autocapitalize="off" pattern="0|(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+" title="Empty for off, or a duration of at least twice Interval, and at least Max interval plus Interval when Max interval is set (a counter with Max rise always polls at Interval), like 15m" spellcheck="false"{{if eq .Watch.Trigger.Type "pixel_change"}} disabled{{end}}{{with .Form.Err "stale_after"}} aria-invalid="true"{{end}} aria-describedby="{{with .Form.Err "stale_after"}}err-stale-after {{end}}stale-help">
+          {{with .Form.Err "stale_after"}}<p id="err-stale-after" class="field-error">{{.}}</p>{{end}}
+          <p id="stale-help" class="field-hint">{{if .MQTT}}With no clean reading for this long (a dark display, a closed gate, a camera that is down), Home Assistant shows the value as unavailable until the next one. Blank = keep the last value.{{else}}With no clean reading for this long (a dark display, a closed gate, a camera that is down), the watch page and the list say how long there has been none. Home Assistant uses it too once {{.ConfigFile}} has an mqtt: block. Blank = off.{{end}}</p>
         </div>
         {{/* HTTPS sources only (or a watch that already has it): accept a
              self-signed certificate. It is the watch's tls_insecure, and

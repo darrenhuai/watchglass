@@ -4,6 +4,11 @@
 # filled in by BuildKit; under a plain single-platform build they're empty
 # and Go falls back to the host, which is the same result.
 FROM --platform=$BUILDPLATFORM golang:1.27 AS build
+# The golang image sets GOTOOLCHAIN=local, which stops when go.mod's go line
+# asks for a newer Go than the image has. auto downloads that Go instead, so
+# the image's binary is built with at least the patched Go the release
+# archives are, even from an older 1.27 image.
+ENV GOTOOLCHAIN=auto
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT
@@ -20,7 +25,11 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
 # Runtime: Debian slim for reliable ffmpeg/tesseract packaging (musl builds
 # of both are a recurring source of subtle breakage).
 FROM debian:trixie-slim
+# The upgrade below takes Debian's security fixes (zlib's, for one) that
+# the base image doesn't have yet; no package may stop the build to ask.
+ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 1000 --home-dir /config --no-create-home watchglass \

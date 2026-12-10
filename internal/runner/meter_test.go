@@ -148,6 +148,9 @@ func TestCounterRiseLimitInRunner(t *testing.T) {
 	if st := r.Value(); st.Held != nil {
 		t.Errorf("the hold should end with a published value: %+v", st)
 	}
+	// The camera was off for an hour: a jump with no time behind it is
+	// too fast to be the meter, however often it is read (counter.go).
+	g.now = g.now.Add(time.Hour)
 	g.show(r, "1290.0", 1)
 	if ev := g.show(r, "1290.0", 1); !ev.HasValue || ev.Value != 1290 {
 		t.Fatalf("a jump read twice: %+v", ev)

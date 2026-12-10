@@ -38,14 +38,14 @@ func TestValueDiscoveryGolden(t *testing.T) {
 	if !got.retain {
 		t.Error("discovery config must be retained")
 	}
-	const want = `{"availability_topic":"watchglass/status",` +
+	const want = `{"availability":[{"topic":"watchglass/status"},{"topic":"watchglass/demo-scale/available"}],"availability_mode":"all",` +
 		`"device":{"identifiers":["watchglass_demo-scale"],"manufacturer":"watchglass","name":"watchglass demo-scale"},` +
 		`"device_class":"weight","name":"Value","state_class":"measurement",` +
 		`"state_topic":"watchglass/demo-scale/value","unique_id":"watchglass_demo-scale_value","unit_of_measurement":"kg"}`
 	if got.payload != want {
 		t.Errorf("value config\n got %s\nwant %s", got.payload, want)
 	}
-	const wantReading = `{"availability_topic":"watchglass/status",` +
+	const wantReading = `{"availability":[{"topic":"watchglass/status"},{"topic":"watchglass/demo-scale/available"}],"availability_mode":"all",` +
 		`"device":{"identifiers":["watchglass_demo-scale"],"manufacturer":"watchglass","name":"watchglass demo-scale"},` +
 		`"name":"Reading","state_topic":"watchglass/demo-scale/reading","unique_id":"watchglass_demo-scale_reading"}`
 	if r := fc.find(t, "homeassistant/sensor/watchglass-demo-scale/reading/config"); r.payload != wantReading {

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -377,29 +376,4 @@ func refusedStatus(msg string) int {
 		return http.StatusForbidden
 	}
 	return 0
-}
-
-// userinfoRe finds the user:password@ of a URL in free text (ffmpeg prints
-// its input URL, password and all, in its errors). The password runs to
-// the last "@" before the path, query or fragment, as net/url splits it,
-// so a raw "@" in it is covered and "http://cam:8080/snap@2x.jpg" is left
-// alone. secretParamRe finds a password carried in a query string
-// (?user=admin&password=...).
-var (
-	userinfoRe    = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^\s/@:"'<>]*):([^\s/?#"'<>]*)@`)
-	secretParamRe = regexp.MustCompile(`(?i)([?&](?:password|pass|passwd|pwd|token|apikey|api_key)=)[^&\s"'<>]*`)
-)
-
-// RedactText masks every URL password in s the way RedactURL does
-// ("user:xxxxx@", "password=xxxxx"). inputs are URLs known to be in play
-// (the source), whose exact spelling is masked first, in case a password
-// has characters the patterns stop at.
-func RedactText(s string, inputs ...string) string {
-	for _, in := range inputs {
-		if shown := RedactURL(in); shown != in {
-			s = strings.ReplaceAll(s, in, shown)
-		}
-	}
-	s = userinfoRe.ReplaceAllString(s, "${1}${2}:xxxxx@")
-	return secretParamRe.ReplaceAllString(s, "${1}xxxxx")
 }
