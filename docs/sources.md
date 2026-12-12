@@ -17,7 +17,7 @@ A webcam or capture card can be opened by one program at a time, so grabs from t
 
 An `http(s)://` source is fetched once per poll. If the answer is a single image, that's the frame. If it's an MJPEG stream (`multipart/x-mixed-replace`, what an ESP32-CAM's `:81/stream`, OctoPrint's `?action=stream` or IP Webcam's `/video` send), watchglass reads the first frame and closes the connection, so the stream isn't held open between polls. Each fetch has 10 seconds to finish.
 
-Images are recognised by their content, not their extension, so a `.jpg` URL that sends a PNG is fine.
+Images are recognised by their content, not their extension, so a `.jpg` URL that sends a PNG is fine. watchglass reads JPEG and PNG. When the address sends something else, such as the camera's login page or a WebP image, the watch's page says what came instead.
 
 ### Logins
 
@@ -25,6 +25,7 @@ Put the user and password in the URL: `http://user:password@192.168.1.42/snapsho
 
 - **Basic auth** works as it is.
 - **Digest auth** works too (Hikvision, Dahua, Amcrest and many others). The very first request to a camera goes out with Basic, because watchglass can't know yet which the camera wants; after the camera answers with a Digest challenge, every request uses Digest and the password isn't sent again. MD5 and SHA-256 are supported.
+- **Redirects** are followed, and the login goes along when the camera sends watchglass to another path or to its own https port. A redirect to another host, to a different http port or from https back to http gets no login.
 - **A wrong password** isn't tried on every poll. See below.
 - **Tokens and API keys** go in `headers:`, one `Name: value` per line, the way `curl -H` takes them:
 

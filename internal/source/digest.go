@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash"
+	"regexp"
 	"strings"
 )
 
@@ -30,12 +31,11 @@ type digestChallenge struct {
 func pickDigest(headers []string) (digestChallenge, bool) {
 	var best digestChallenge
 	found := false
-	for _, h := range headers {
-		scheme, rest, _ := strings.Cut(strings.TrimSpace(h), " ")
-		if !strings.EqualFold(scheme, "Digest") {
+	for _, ch := range splitChallenges(headers) {
+		if !strings.EqualFold(ch.scheme, "Digest") {
 			continue
 		}
-		p := parseAuthParams(rest)
+		p := parseAuthParams(ch.params)
 		c := digestChallenge{realm: p["realm"], nonce: p["nonce"], opaque: p["opaque"], algorithm: p["algorithm"]}
 		if c.algorithm == "" {
 			c.algorithm = "MD5"
@@ -60,6 +60,57 @@ func pickDigest(headers []string) (digestChallenge, bool) {
 		}
 	}
 	return best, found
+}
+
+// schemeRe matches the start of a challenge in a WWW-Authenticate value:
+// its scheme, then a space and more, or nothing. A parameter has an = after
+// its name instead, with or without spaces before it.
+var schemeRe = regexp.MustCompile("^([-!#$%&'*+.^_`|~0-9A-Za-z]+)(?:$|[ \t]+([^ \t=].*)$)")
+
+type authChallenge struct{ scheme, params string }
+
+// splitChallenges takes WWW-Authenticate values apart into their
+// challenges. A camera usually sends one per line, but one line can hold
+// several, separated by the same comma as a challenge's parameters.
+func splitChallenges(headers []string) []authChallenge {
+	var out []authChallenge
+	for _, h := range headers {
+		n := len(out)
+		for _, item := range splitUnquoted(h) {
+			if m := schemeRe.FindStringSubmatch(item); m != nil {
+				out = append(out, authChallenge{scheme: m[1], params: m[2]})
+			} else if len(out) > n {
+				// A parameter of the challenge before it on this line.
+				out[len(out)-1].params += ", " + item
+			}
+		}
+	}
+	return out
+}
+
+// splitUnquoted is s cut at the commas outside its quoted strings, without
+// the spaces around each piece and without the empty pieces.
+func splitUnquoted(s string) []string {
+	var out []string
+	quoted, start := false, 0
+	add := func(end int) {
+		if item := strings.TrimSpace(s[start:end]); item != "" {
+			out = append(out, item)
+		}
+		start = end + 1
+	}
+	for i := 0; i < len(s); i++ {
+		switch {
+		case quoted && s[i] == '\\':
+			i++
+		case s[i] == '"':
+			quoted = !quoted
+		case s[i] == ',' && !quoted:
+			add(i)
+		}
+	}
+	add(len(s))
+	return out
 }
 
 // parseAuthParams reads the comma-separated name=value pairs of a
