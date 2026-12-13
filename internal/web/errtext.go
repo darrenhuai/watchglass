@@ -88,6 +88,9 @@ func summarizeErr(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return by("HOST's certificate isn't trusted", "The camera's certificate isn't trusted")
 	}
+	if strings.Contains(msg, source.ErrOldHTTPS.Error()) {
+		return by("Couldn't agree on https encryption with HOST", "Couldn't agree on https encryption with the camera")
+	}
 	switch {
 	case strings.Contains(low, "refused"), strings.Contains(low, "no connection could be made"):
 		return by("Connection refused by HOST", "Connection refused")
@@ -175,9 +178,9 @@ func undecodable(msg string) bool {
 
 // errHint is a second sentence for an error whose summary alone would send
 // people the wrong way, or "" when there is nothing to add: an HTTPS camera
-// whose certificate didn't verify (the fix is the watch's Certificate
-// checkbox), a camera that turned the login down (say where the user and
-// password go), the address of a web page rather than a picture (say how
+// whose certificate didn't verify or whose encryption is too old (the fix
+// is the watch's Certificate checkbox), a camera that turned the login down
+// (say where the user and password go), the address of a web page rather than a picture (say how
 // to find the picture's), and a camera at 127.0.0.1 (or ::1, or localhost)
 // that refused the connection. Inside Docker, and in WSL's default NAT
 // mode, 127.0.0.1 is the container or VM watchglass runs in, not the
@@ -189,6 +192,9 @@ func undecodable(msg string) bool {
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
+	}
+	if strings.Contains(msg, source.ErrOldHTTPS.Error()) {
+		return "An old camera may only have encryption that no longer counts as safe. Tick Certificate: Don't check it (under Polling) and save to allow it, or use the camera's http:// address."
 	}
 	if loginRefused(msg) {
 		// The URL in a grab error keeps the user and masks the password

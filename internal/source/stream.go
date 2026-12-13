@@ -25,7 +25,7 @@ func isStream(contentType string) bool {
 }
 
 // firstPart decodes the first frame of a multipart stream. A part that
-// states its Content-Length is read to exactly that length, so the frame is
+// states its Content-Length is read to that length at most, so the frame is
 // decoded without waiting for the next one.
 func firstPart(body io.Reader, contentType string) (image.Image, error) {
 	declared := ""
@@ -43,11 +43,7 @@ func firstPart(body io.Reader, contentType string) (image.Image, error) {
 	}
 	var r io.Reader = part
 	if n, err := strconv.ParseInt(part.Header.Get("Content-Length"), 10, 64); err == nil && n > 0 && n <= maxImageBytes {
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(part, buf); err != nil {
-			return nil, fmt.Errorf("read first frame of the stream: %w", err)
-		}
-		r = bytes.NewReader(buf)
+		r = io.LimitReader(part, n)
 	}
 	return decodeImage(r)
 }

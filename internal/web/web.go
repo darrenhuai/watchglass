@@ -1146,7 +1146,7 @@ var wholeFrame = config.Region{X: 0, Y: 0, W: 1, H: 1}
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
-	src := strings.TrimSpace(r.FormValue("source"))
+	src := config.LowerScheme(strings.TrimSpace(r.FormValue("source")))
 	// A rejected create comes back to the list with the add form still
 	// filled in and the problem next to its field, not to a separate page.
 	form := formState{Values: map[string]string{"name": r.FormValue("name"), "source": r.FormValue("source")}}
@@ -1255,7 +1255,8 @@ type detailData struct {
 	// for the engine note (ocr.TesseractInstall).
 	TesseractInstall string
 	// ShowTLS puts the Certificate checkbox (tls_insecure) on the page:
-	// an https:// source, or a watch that already has it on.
+	// an https:// source, a watch that already has it on, or an http://
+	// camera that redirected to an https watchglass doesn't accept.
 	ShowTLS bool
 	// Fresh is set while the watch's trigger is still Create's default
 	// (isFresh): the page offers the "What are you watching?" presets.
@@ -1306,15 +1307,16 @@ func (s *Server) detailFor(r *http.Request, wc config.Watch) detailData {
 	if sw, ok := s.findWatch(wc.Name); ok {
 		saved = sw.Interval
 	}
+	status := s.statusFor(wc.Name, s.isRunning(wc.Name))
 	return detailData{
 		Watch:              wc,
 		SavedInterval:      saved,
-		Status:             s.statusFor(wc.Name, s.isRunning(wc.Name)),
+		Status:             status,
 		TesseractAvailable: s.ocrEngines().Tesseract != nil,
 		RapidOCRAvailable:  s.ocrEngines().RapidOCR != nil,
 		TesseractInstall:   ocr.TesseractInstall(),
 		Fresh:              isFresh(wc),
-		ShowTLS:            strings.HasPrefix(wc.Source, "https://") || wc.TLSInsecure,
+		ShowTLS:            strings.HasPrefix(wc.Source, "https://") || wc.TLSInsecure || wantsTLSInsecure(status.Message),
 		Base:               s.base(r),
 		ConfigFile:         s.configFile(),
 		MQTT:               s.MQTTStatus != nil,
@@ -1964,6 +1966,11 @@ var durationPhrase = map[string]string{
 	"interval":     "Use a number with a unit, for example 5s, 1m30s or 2h.",
 	"cooldown":     "Use for example 30s or 5m, or 0 for none.",
 	"max_interval": "Use for example 10m, or leave it empty to turn it off.",
+}
+
+// wantsTLSInsecure is whether tls_insecure is what an error says to set.
+func wantsTLSInsecure(msg string) bool {
+	return strings.Contains(msg, source.ErrCertNotTrusted.Error()) || strings.Contains(msg, source.ErrOldHTTPS.Error())
 }
 
 // formTLSInsecure is the Certificate checkbox's answer when the page had

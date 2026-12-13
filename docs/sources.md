@@ -45,11 +45,13 @@ In the URL, write a `/`, `?` or `#` in the password as `%2F`, `%3F` and `%23`, a
 
 ### Self-signed certificates
 
-Many cameras and KVMs (Reolink, PiKVM, UniFi) serve HTTPS with a certificate they signed themselves. watchglass refuses those by default, and the watch's page says so: "192.168.1.30's certificate isn't trusted". To accept it for one watch, tick **Certificate: Don't check it** under Polling (it shows for `https://` sources), or set:
+Many cameras and KVMs (Reolink, PiKVM, UniFi) serve HTTPS with a certificate they signed themselves. watchglass refuses those by default, and the watch's page says so: "192.168.1.30's certificate isn't trusted". To accept it for one watch, tick **Certificate: Don't check it** under Polling (it shows for `https://` sources, and for an `http://` one that redirects to https once that fails), or set:
 
 ```yaml
 tls_insecure: true
 ```
+
+The same setting is for an old camera whose HTTPS only has TLS 1.0 or 1.1, or ciphers that no longer count as safe. Without it the watch's page says "Couldn't agree on https encryption with 192.168.1.30". With it, a newer camera still gets the best encryption it has.
 
 The watch's header then shows a "certificate not checked" chip. The setting only affects that watch. `tls_insecure` and `headers` only apply to `http(s)://` sources.
 

@@ -192,7 +192,8 @@ type Watch struct {
 	Notify  []string `yaml:"notify"`
 	// TLSInsecure accepts the camera's HTTPS certificate without checking
 	// it, for the many cameras (Reolink, PiKVM) that ship a self-signed
-	// one. It applies to this watch's http(s) source only.
+	// one, and the encryption of a camera too old for today's. It applies
+	// to this watch's http(s) source only.
 	TLSInsecure bool `yaml:"tls_insecure,omitempty"`
 	// Headers are extra request headers for an http(s) source, one
 	// "Name: value" per item, the way curl -H takes them: an API key or a
@@ -409,6 +410,20 @@ func SourceKind(source string) (string, error) {
 		"http:// https:// rtsp:// rtsps:// v4l2: dshow: ffmpeg:", sourceHead(source))
 }
 
+// LowerScheme is source with an http, https, rtsp or rtsps scheme in lower
+// case: "Http://", as a phone keyboard starts it, is the same URL, and
+// everything after this compares the scheme as it is here. Validate applies
+// it to every watch. The other prefixes aren't URL schemes, and stay as
+// they were typed.
+func LowerScheme(source string) string {
+	for _, p := range sourcePrefixes {
+		if n := len(p.prefix); strings.HasSuffix(p.prefix, "://") && len(source) >= n && strings.EqualFold(source[:n], p.prefix) {
+			return p.prefix + source[n:]
+		}
+	}
+	return source
+}
+
 // sourceHead is as much of a source as an unsupported-source error
 // quotes: its scheme as typed ("rstp://", "ffmepg:"), or the text before
 // the first '/', '?', '&', '=' or space when it has none, at most 16
@@ -504,6 +519,7 @@ func (c *Config) Validate() error {
 		if w.Source == "" {
 			return fmt.Errorf("watch %q: source is required", w.Name)
 		}
+		w.Source = LowerScheme(w.Source)
 		kind, err := SourceKind(w.Source)
 		if err != nil {
 			return fmt.Errorf("watch %q: %w", w.Name, err)

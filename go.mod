@@ -2,6 +2,10 @@ module github.com/darrenhuai/watchglass
 
 go 1.27.5
 
+// Some cameras make themselves a certificate with a negative serial number,
+// which Go refuses to read since 1.23, also where it isn't checked.
+godebug x509negativeserial=1
+
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.1
 	github.com/nicholas-fedor/shoutrrr v0.17.1
