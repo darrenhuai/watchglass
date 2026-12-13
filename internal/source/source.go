@@ -15,11 +15,8 @@ import (
 	_ "image/jpeg" // register decoders: most cameras serve JPEG
 	_ "image/png"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +44,9 @@ const (
 	maxImagePixels = 16 << 20 // 16 megapixels
 )
 
+// jpegEnd is the marker that ends a JPEG (EOI).
+var jpegEnd = []byte{0xFF, 0xD9}
+
 // decodeImage decodes r as an image, guarding against both a too-large body
 // and a dimension bomb. Every Source that decodes attacker-reachable bytes
 // (an HTTP snapshot response, ffmpeg's stdout) must go through this instead
@@ -60,9 +60,21 @@ func decodeImage(r io.Reader) (image.Image, error) {
 	if len(buf) > maxImageBytes {
 		return nil, fmt.Errorf("image body exceeds %d byte cap", maxImageBytes)
 	}
+	// Some cameras send a blank line before the picture. No image format
+	// starts with one.
+	buf = bytes.TrimLeft(buf, "\r\n")
 
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(buf))
 	if err != nil {
+		if len(buf) == 0 {
+			return nil, errors.New("decode image header: no data")
+		}
+		if errors.Is(err, image.ErrFormat) {
+			// What came instead, for the page's words (internal/web). Read
+			// off the bytes: cameras send their login page as image/jpeg.
+			kind, _, _ := strings.Cut(http.DetectContentType(buf), ";")
+			return nil, fmt.Errorf("decode image header: %w (%s)", err, kind)
+		}
 		return nil, fmt.Errorf("decode image header: %w", err)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
@@ -75,7 +87,13 @@ func decodeImage(r io.Reader) (image.Image, error) {
 		return nil, fmt.Errorf("image dimensions %dx%d exceed %d pixel cap", cfg.Width, cfg.Height, maxImagePixels)
 	}
 
-	img, _, err := image.Decode(bytes.NewReader(buf))
+	img, format, err := image.Decode(bytes.NewReader(buf))
+	if format == "jpeg" && errors.Is(err, io.ErrUnexpectedEOF) {
+		// Some cameras leave the end marker off, which Go's decoder
+		// refuses. With the marker put back, a JPEG that has its whole
+		// picture decodes; one cut off in the picture is still refused.
+		img, _, err = image.Decode(io.MultiReader(bytes.NewReader(buf), bytes.NewReader(jpegEnd)))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -150,7 +168,7 @@ func NewHTTPSnapshot(url string) *HTTPSnapshot {
 
 // NewHTTPSource is NewHTTPSnapshot with the watch's options.
 func NewHTTPSource(url string, opt HTTPOptions) *HTTPSnapshot {
-	c := &http.Client{}
+	c := &http.Client{CheckRedirect: keepLogin}
 	if opt.TLSInsecure {
 		c.Transport = insecureTransport()
 	}
@@ -198,14 +216,17 @@ func (h *HTTPSnapshot) Grab(ctx context.Context) (image.Image, error) {
 			return nil, err
 		}
 	}
-	auth, sentNonce := h.cachedDigest()
-	resp, err := h.get(ctx, auth)
+	auth := ""
+	if u, err := url.Parse(h.URL); err == nil {
+		auth = cachedDigest(u)
+	}
+	resp, err := h.get(ctx, h.URL, auth)
 	if err != nil {
 		tk.done()
 		return nil, h.fail(label, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
-		if retry, ok := h.digestRetry(ctx, resp, sentNonce); ok {
+		if retry, ok := h.digestRetry(ctx, resp); ok {
 			resp.Body.Close()
 			if resp, err = retry(); err != nil {
 				tk.done()
@@ -227,8 +248,8 @@ func (h *HTTPSnapshot) Grab(ctx context.Context) (image.Image, error) {
 		return nil, fmt.Errorf("snapshot %s: status %d", label, resp.StatusCode)
 	}
 	var img image.Image
-	if mt, params, perr := mime.ParseMediaType(resp.Header.Get("Content-Type")); perr == nil && strings.HasPrefix(mt, "multipart/") {
-		img, err = firstPart(resp.Body, params["boundary"])
+	if ct := resp.Header.Get("Content-Type"); isStream(ct) {
+		img, err = firstPart(resp.Body, ct)
 	} else {
 		img, err = decodeImage(resp.Body)
 	}
@@ -238,8 +259,8 @@ func (h *HTTPSnapshot) Grab(ctx context.Context) (image.Image, error) {
 	return img, nil
 }
 
-func (h *HTTPSnapshot) get(ctx context.Context, authorization string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.URL, nil)
+func (h *HTTPSnapshot) get(ctx context.Context, target, authorization string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -254,27 +275,79 @@ func (h *HTTPSnapshot) get(ctx context.Context, authorization string) (*http.Res
 	return h.Client.Do(req)
 }
 
-// cachedDigest answers the challenge the camera sent last time, with the
-// next nonce count, and returns the nonce it answered. Both are "" before
-// the camera has asked for Digest (the request then carries the URL's
-// credentials as Basic, as Go sends them).
-func (h *HTTPSnapshot) cachedDigest() (auth, nonce string) {
-	u, err := url.Parse(h.URL)
-	if err != nil {
-		return "", ""
+// keepLogin is the client's CheckRedirect. Go drops the login in the URL
+// when the Location header names the host, as one that forces https does,
+// and the camera then turns down a request without one. It is put back
+// where the redirect stays on the same camera (sameCamera), and only
+// there. A Digest answer is for one path, so each hop gets its own.
+func keepLogin(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		// Go's own limit and words, which setting CheckRedirect turns off.
+		return errors.New("stopped after 10 redirects")
 	}
+	first := via[0].URL
+	if first.User == nil {
+		return nil
+	}
+	if strings.HasPrefix(req.Header.Get("Authorization"), "Digest ") {
+		req.Header.Del("Authorization")
+	}
+	if !sameCamera(first, req.URL) {
+		return nil
+	}
+	if req.URL.User == nil {
+		req.URL.User = first.User
+	}
+	if auth := cachedDigest(req.URL); auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	return nil
+}
+
+// sameCamera is whether a login typed for from may go to to: the same
+// scheme, host and port, or the same host's https port from its http one.
+func sameCamera(from, to *url.URL) bool {
+	if !strings.EqualFold(from.Hostname(), to.Hostname()) {
+		return false
+	}
+	if from.Scheme == "http" && to.Scheme == "https" {
+		return true
+	}
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		return map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return from.Scheme == to.Scheme && port(from) == port(to)
+}
+
+// cachedDigest answers the challenge u's camera sent last time, with the
+// next nonce count, or is "" before the camera has asked for Digest (the
+// request then carries the URL's credentials as Basic, as Go sends them).
+func cachedDigest(u *url.URL) string {
 	st := digestFor(u)
 	if st == nil {
-		return "", ""
+		return ""
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if st.ch == nil {
-		return "", ""
+		return ""
 	}
 	st.nc++
 	pass, _ := u.User.Password()
-	return st.ch.authorization(u.User.Username(), pass, http.MethodGet, u.RequestURI(), "", st.nc), st.ch.nonce
+	return st.ch.authorization(u.User.Username(), pass, http.MethodGet, u.RequestURI(), "", st.nc)
+}
+
+// answeredNonce is the nonce req's Digest answer was for, or "" when it
+// had none.
+func answeredNonce(req *http.Request) string {
+	params, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Digest ")
+	if !ok {
+		return ""
+	}
+	return parseAuthParams(params)["nonce"]
 }
 
 // digestRetry is the second request for a 401 that asks for Digest auth,
@@ -285,9 +358,14 @@ func (h *HTTPSnapshot) cachedDigest() (auth, nonce string) {
 // ("" for a Basic first contact). When the camera refuses an answer to
 // the nonce it is still offering and doesn't call it stale, the password
 // is wrong: no retry, so a wrong password costs the account one failed
-// login per poll, not two (some cameras lock it after a few).
-func (h *HTTPSnapshot) digestRetry(ctx context.Context, resp *http.Response, sentNonce string) (func() (*http.Response, error), bool) {
-	u := resp.Request.URL
+// login per poll, not two (some cameras lock it after a few). After a
+// redirect the retry goes to the address that asked, which the answer is
+// for.
+func (h *HTTPSnapshot) digestRetry(ctx context.Context, resp *http.Response) (func() (*http.Response, error), bool) {
+	u, sentNonce := resp.Request.URL, answeredNonce(resp.Request)
+	if typed, err := url.Parse(h.URL); err != nil || !sameCamera(typed, u) {
+		return nil, false
+	}
 	st := digestFor(u)
 	if st == nil {
 		return nil, false
@@ -307,7 +385,7 @@ func (h *HTTPSnapshot) digestRetry(ctx context.Context, resp *http.Response, sen
 	st.ch, st.nc = &ch, 1
 	pass, _ := u.User.Password()
 	auth := ch.authorization(u.User.Username(), pass, http.MethodGet, u.RequestURI(), "", st.nc)
-	return func() (*http.Response, error) { return h.get(ctx, auth) }, true
+	return func() (*http.Response, error) { return h.get(ctx, u.String(), auth) }, true
 }
 
 // fail is the error of a request that got no usable answer: the camera is
@@ -397,29 +475,4 @@ func StripLogin(u *url.URL) bool {
 	}
 	u.RawQuery = strings.Join(kept, "&")
 	return changed
-}
-
-// firstPart decodes the first frame of a multipart stream. The declared
-// boundary is taken with or without the leading "--" some cameras put in
-// the header. A part that states its Content-Length is read to exactly
-// that length, so the frame is decoded without waiting for the next one.
-func firstPart(body io.Reader, boundary string) (image.Image, error) {
-	boundary = strings.TrimPrefix(boundary, "--")
-	if boundary == "" {
-		return nil, errors.New("multipart stream without a boundary")
-	}
-	mr := multipart.NewReader(body, boundary)
-	part, err := mr.NextPart()
-	if err != nil {
-		return nil, fmt.Errorf("read first frame of the stream: %w", err)
-	}
-	var r io.Reader = part
-	if n, err := strconv.ParseInt(part.Header.Get("Content-Length"), 10, 64); err == nil && n > 0 && n <= maxImageBytes {
-		buf := make([]byte, n)
-		if _, err := io.ReadFull(part, buf); err != nil {
-			return nil, fmt.Errorf("read first frame of the stream: %w", err)
-		}
-		r = bytes.NewReader(buf)
-	}
-	return decodeImage(r)
 }

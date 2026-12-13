@@ -127,10 +127,18 @@ func summarizeErr(msg string) string {
 	case strings.Contains(low, "ffmpeg") && !strings.Contains(low, "exit status") && (strings.Contains(low, "executable file not found") ||
 		strings.Contains(low, "no such file or directory") && !strings.Contains(low, "://")):
 		return "ffmpeg isn't installed"
+	// Both come wrapped in "decode: ", so they go before the case for it.
+	case strings.Contains(low, " byte cap"), strings.Contains(low, " pixel cap"):
+		return by("HOST sent an image that is too large", "Image too large")
+	case strings.Contains(low, "decode image header: no data"):
+		return by("HOST sent an empty answer", "ffmpeg ended without a picture")
+	case strings.Contains(low, webPage):
+		return by("HOST sent a web page, not a picture", "Got a web page, not a picture")
+	case otherImageRe.MatchString(low):
+		kind := otherImages[otherImageRe.FindStringSubmatch(low)[1]]
+		return by("HOST sent a "+kind+" image; watchglass reads JPEG and PNG", "Got a "+kind+" image; watchglass reads JPEG and PNG")
 	case strings.Contains(low, "decode") || strings.Contains(low, "image header") || strings.Contains(low, "unknown format"):
 		return by("HOST didn't send a readable image", "Not a readable image")
-	case strings.Contains(low, "exceeds") && strings.Contains(low, "cap"):
-		return by("HOST sent an image that is too large", "Image too large")
 	case strings.HasPrefix(low, "ffmpeg: ") || strings.Contains(low, " ffmpeg: "):
 		return "ffmpeg couldn't read the stream: " + lowerFirst(clip(firstLine(innermost(msg))))
 	}
@@ -138,6 +146,9 @@ func summarizeErr(msg string) string {
 }
 
 var (
+	// otherImageRe is an image of a kind watchglass doesn't read, as
+	// internal/source names it.
+	otherImageRe = regexp.MustCompile(`unknown format \((image/(?:webp|gif|bmp))\)`)
 	// decoderRe is ffmpeg's decoder complaining about the video it got: no
 	// keyframe yet, or the stream settings (SPS, PPS) missing or wrong.
 	decoderRe = regexp.MustCompile(`(?i)no frame!|non-existing [sp]ps|pps_?id \d+ out of range|pps id out of range|could not find ref|error constructing the frame`)
@@ -145,6 +156,13 @@ var (
 	// "no frame from URL in 20s: context deadline exceeded".
 	frameLimitRe = regexp.MustCompile(` in (\d[\dhms.]*): context deadline exceeded`)
 )
+
+// otherImages are the names of the kinds otherImageRe matches.
+var otherImages = map[string]string{"image/webp": "WebP", "image/gif": "GIF", "image/bmp": "BMP"}
+
+// webPage is how internal/source ends the error for a web page where a
+// picture should be.
+const webPage = "unknown format (text/html)"
 
 // undecodable is a grab that ran out of time while ffmpeg was getting
 // video it couldn't decode: the camera answered, so "Timed out reaching"
@@ -156,17 +174,18 @@ func undecodable(msg string) bool {
 }
 
 // errHint is a second sentence for an error whose summary alone would send
-// people the wrong way, or "" when there is nothing to add. Three cases: an
-// HTTPS camera whose certificate didn't verify (the fix is the watch's
-// Certificate checkbox), a camera that turned the login down (say where
-// the user and password go), and a camera at 127.0.0.1 (or ::1, or localhost) refused the
-// connection. Inside Docker, and in WSL's default NAT mode, 127.0.0.1 is
-// the container or VM watchglass runs in, not the computer the camera (or
-// the demo's fakecam.py) is on, and "Connection refused" says nothing
-// about that. WATCHGLASS_IN_CONTAINER (set by the image) makes it certain.
-// And a USB camera ffmpeg wasn't allowed to open (v4l2DeniedHint) or
-// couldn't find (v4l2MissingHint), and a Windows camera (dshow:) by a name
-// ffmpeg couldn't find.
+// people the wrong way, or "" when there is nothing to add: an HTTPS camera
+// whose certificate didn't verify (the fix is the watch's Certificate
+// checkbox), a camera that turned the login down (say where the user and
+// password go), the address of a web page rather than a picture (say how
+// to find the picture's), and a camera at 127.0.0.1 (or ::1, or localhost)
+// that refused the connection. Inside Docker, and in WSL's default NAT
+// mode, 127.0.0.1 is the container or VM watchglass runs in, not the
+// computer the camera (or the demo's fakecam.py) is on, and "Connection
+// refused" says nothing about that. WATCHGLASS_IN_CONTAINER (set by the
+// image) makes it certain. And a USB camera ffmpeg wasn't allowed to open
+// (v4l2DeniedHint) or couldn't find (v4l2MissingHint), and a Windows
+// camera (dshow:) by a name ffmpeg couldn't find.
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
@@ -190,6 +209,9 @@ func errHint(msg string) string {
 		return "Put the camera's user and password in the source URL: " + scheme + "://user:password@camera/…"
 	}
 	low := strings.ToLower(msg)
+	if strings.Contains(low, webPage) {
+		return "Open that page in a browser, right-click the live picture and copy its image address. The camera URL list in the docs has the addresses common brands use."
+	}
 	if strings.Contains(low, "video4linux2") && strings.Contains(low, "permission denied") {
 		return v4l2DeniedHint(msg)
 	}
