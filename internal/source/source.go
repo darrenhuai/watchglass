@@ -12,11 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg" // register decoders: most cameras serve JPEG
-	_ "image/png"
+	_ "image/png" // register the decoder; image/jpeg is imported in jpeg.go
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -44,19 +44,23 @@ const (
 	maxImagePixels = 16 << 20 // 16 megapixels
 )
 
-// jpegEnd is the marker that ends a JPEG (EOI).
-var jpegEnd = []byte{0xFF, 0xD9}
-
 // decodeImage decodes r as an image, guarding against both a too-large body
 // and a dimension bomb. Every Source that decodes attacker-reachable bytes
 // (an HTTP snapshot response, ffmpeg's stdout) must go through this instead
 // of calling image.Decode directly.
 func decodeImage(r io.Reader) (image.Image, error) {
 	limited := io.LimitReader(r, maxImageBytes+1)
-	buf, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("read image body: %w", err)
+	buf, readErr := io.ReadAll(limited)
+	img, err := decodeBytes(buf)
+	if err != nil && readErr != nil {
+		return nil, fmt.Errorf("read image body: %w", readErr)
 	}
+	// A whole picture is a frame even when the answer went wrong after it:
+	// some cameras say it is longer than it is, or never end it.
+	return img, err
+}
+
+func decodeBytes(buf []byte) (image.Image, error) {
 	if len(buf) > maxImageBytes {
 		return nil, fmt.Errorf("image body exceeds %d byte cap", maxImageBytes)
 	}
@@ -87,13 +91,7 @@ func decodeImage(r io.Reader) (image.Image, error) {
 		return nil, fmt.Errorf("image dimensions %dx%d exceed %d pixel cap", cfg.Width, cfg.Height, maxImagePixels)
 	}
 
-	img, format, err := image.Decode(bytes.NewReader(buf))
-	if format == "jpeg" && errors.Is(err, io.ErrUnexpectedEOF) {
-		// Some cameras leave the end marker off, which Go's decoder
-		// refuses. With the marker put back, a JPEG that has its whole
-		// picture decodes; one cut off in the picture is still refused.
-		img, _, err = image.Decode(io.MultiReader(bytes.NewReader(buf), bytes.NewReader(jpegEnd)))
-	}
+	img, err := decodeFrame(buf)
 	if err != nil {
 		return nil, fmt.Errorf("decode image: %w", err)
 	}
@@ -104,7 +102,8 @@ func decodeImage(r io.Reader) (image.Image, error) {
 // (config.Watch.TLSInsecure and Headers).
 type HTTPOptions struct {
 	// TLSInsecure accepts any certificate, for a camera with a
-	// self-signed one. Only the sources built with it use the transport
+	// self-signed one, and the encryption of a camera too old for
+	// today's. Only the sources built with it use the transport
 	// that skips verification; every other source keeps the default.
 	TLSInsecure bool
 	// Headers go with every request, e.g. an API key a camera wants.
@@ -130,6 +129,9 @@ type HTTPSnapshot struct {
 	URL     string
 	Client  *http.Client
 	Headers http.Header
+	// tlsInsecure is HTTPOptions.TLSInsecure, which Client has in its
+	// transport: an error doesn't tell people to set what is set.
+	tlsInsecure bool
 	// Timeout overrides httpTimeout (tests).
 	Timeout time.Duration
 }
@@ -172,7 +174,7 @@ func NewHTTPSource(url string, opt HTTPOptions) *HTTPSnapshot {
 	if opt.TLSInsecure {
 		c.Transport = insecureTransport()
 	}
-	return &HTTPSnapshot{URL: url, Client: c, Headers: opt.Headers}
+	return &HTTPSnapshot{URL: url, Client: c, Headers: opt.Headers, tlsInsecure: opt.TLSInsecure}
 }
 
 var (
@@ -184,10 +186,20 @@ var (
 // polled every few seconds reuses its connections instead of leaving a new
 // pool behind each time. It is never the default transport: a watch
 // without tls_insecure can't end up on it.
+//
+// It also takes TLS 1.0 and 1.1 and the ciphers Go leaves out by default,
+// which is all that some old cameras have. A newer camera still gets the
+// best both sides know. That gives nothing away here: whoever could force a
+// connection down to those could as well show a certificate of their own,
+// and without this the camera is left with http://, which has no encryption.
 func insecureTransport() *http.Transport {
 	insecureOnce.Do(func() {
 		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- opted in per watch: tls_insecure
+		var ciphers []uint16
+		for _, c := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
+			ciphers = append(ciphers, c.ID)
+		}
+		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, CipherSuites: ciphers} // #nosec G402 -- opted in per watch: tls_insecure
 		insecureRT = t
 	})
 	return insecureRT
@@ -196,6 +208,14 @@ func insecureTransport() *http.Transport {
 // ErrCertNotTrusted marks a grab that failed because the camera's HTTPS
 // certificate didn't verify.
 var ErrCertNotTrusted = errors.New("certificate not trusted: set tls_insecure: true for this camera")
+
+// ErrOldHTTPS marks a grab that failed because the camera and watchglass
+// have no TLS version or cipher in common, which tls_insecure may change.
+var ErrOldHTTPS = errors.New("no encryption in common with the camera: set tls_insecure: true to allow the kind old cameras have")
+
+// noCommonTLSRe is how Go words a handshake that ended that way, from its
+// own side or from the camera's.
+var noCommonTLSRe = regexp.MustCompile(`tls: (?:protocol version not supported|server selected unsupported protocol version|server chose an unconfigured cipher suite|handshake failure|insufficient security level)`)
 
 func (h *HTTPSnapshot) Grab(ctx context.Context) (image.Image, error) {
 	timeout := h.Timeout
@@ -389,11 +409,11 @@ func (h *HTTPSnapshot) digestRetry(ctx context.Context, resp *http.Response) (fu
 }
 
 // fail is the error of a request that got no usable answer: the camera is
-// off, timed out, or its certificate didn't verify. The http client's
+// off, timed out, or its https isn't one watchglass takes. The http client's
 // error quotes the request URL with only a user:password@ masked, so a
 // login in the query string (?user=&password=) would be printed in clear.
 // The text is masked here and the original kept underneath, so errors.Is
-// still sees a context deadline or ErrCertNotTrusted. A login Go can't
+// still sees a context deadline, ErrCertNotTrusted or ErrOldHTTPS. A login Go can't
 // read gets words about that instead (unreadableLogin): the error's own
 // would name part of the password.
 func (h *HTTPSnapshot) fail(label string, err error) error {
@@ -407,6 +427,9 @@ func (h *HTTPSnapshot) fail(label string, err error) error {
 	var ci x509.CertificateInvalidError
 	if errors.As(err, &cv) || errors.As(err, &ua) || errors.As(err, &he) || errors.As(err, &ci) {
 		return &redactedError{msg: fmt.Sprintf("snapshot %s: %v (%s)", label, ErrCertNotTrusted, text), err: ErrCertNotTrusted}
+	}
+	if !h.tlsInsecure && noCommonTLSRe.MatchString(text) {
+		return &redactedError{msg: fmt.Sprintf("snapshot %s: %v (%s)", label, ErrOldHTTPS, text), err: ErrOldHTTPS}
 	}
 	return &redactedError{msg: fmt.Sprintf("snapshot %s: %s", label, text), err: err}
 }

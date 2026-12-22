@@ -46,7 +46,7 @@ watches:
 | `letters` | `false` | `sevenseg` only: read the letters of fault codes and status words (`E4`, `End`, `Err`) instead of `?` ([the letter table](#letters-on-a-seven-segment-display)). |
 | `trigger` | required | When the watch fires (below). |
 | `notify` | none | Notification URLs, one per line. See [notifications.md](notifications.md). |
-| `tls_insecure` | `false` | Accept a self-signed HTTPS certificate ([sources.md](sources.md#self-signed-certificates)). |
+| `tls_insecure` | `false` | Accept a self-signed HTTPS certificate, and an old camera's encryption ([sources.md](sources.md#self-signed-certificates)). |
 | `headers` | none | Extra request headers for an `http(s)` source, as `"Name: value"` strings. |
 | `unit`, `device_class` | none | How a `numeric` or `value` watch's number is described to Home Assistant ([home-assistant.md](home-assistant.md#units-and-device-classes)). |
 | `counter` | `false` | The number only goes up, like a meter's total ([below](#counters)). Always on for the `energy`, `water`, `gas` and `volume` device classes. |
