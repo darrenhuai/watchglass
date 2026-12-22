@@ -152,7 +152,7 @@ func TestShortOutputKeepsTheFirstAndLastLines(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("ffmpeg: exit status 1: the first line")
 	for i := range 300 {
-		fmt.Fprintf(&b, "\n[h264 @ 0x%x] line %s %d", 0x55d0c0a1b2c0+i, strings.Repeat("a", i%30), i)
+		fmt.Fprintf(&b, "\n[h264 @ 0x%x] line %s %d", uint64(0x55d0c0a1b2c0)+uint64(i), strings.Repeat("a", i%30), i)
 	}
 	b.WriteString("\nthe last line " + strings.Repeat("é", 200))
 	got := shortOutput(b.String())

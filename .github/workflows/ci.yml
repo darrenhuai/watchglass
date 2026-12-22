@@ -50,6 +50,30 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
       - name: Race
         run: go test -race -timeout 60m ${{ matrix.packages }}
+  # The release and the image ship for linux/arm/v7, where Go's int is 32
+  # bits. A runner can't run ARM, but it runs 386, the other 32-bit
+  # target: the tests run as that, and vet checks the ARM build itself.
+  # Until this ran, internal/source's tests didn't compile for either.
+  test-32bit:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install runtime tools (integration paths)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg tesseract-ocr
+      - name: Vet as linux/arm (the armv7 build)
+        run: go vet ./...
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: arm
+          GOARM: "7"
+      - name: Test as linux/386
+        run: go test -timeout 30m ./...
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: "386"
   test-windows:
     runs-on: windows-latest
     steps:
