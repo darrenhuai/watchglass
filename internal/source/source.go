@@ -50,7 +50,7 @@ const (
 // of calling image.Decode directly.
 func decodeImage(r io.Reader) (image.Image, error) {
 	limited := io.LimitReader(r, maxImageBytes+1)
-	buf, readErr := io.ReadAll(limited)
+	buf, readErr := readPicture(limited)
 	img, err := decodeBytes(buf)
 	if err != nil && readErr != nil {
 		return nil, fmt.Errorf("read image body: %w", readErr)
