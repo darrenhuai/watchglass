@@ -73,6 +73,9 @@ func decodeBytes(buf []byte) (image.Image, error) {
 		if len(buf) == 0 {
 			return nil, errors.New("decode image header: no data")
 		}
+		if big := pngTooLarge(buf, err); big != nil {
+			return nil, big
+		}
 		if errors.Is(err, image.ErrFormat) {
 			// What came instead, for the page's words (internal/web). Read
 			// off the bytes: cameras send their login page as image/jpeg.
