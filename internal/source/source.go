@@ -175,7 +175,7 @@ func NewHTTPSnapshot(url string) *HTTPSnapshot {
 
 // NewHTTPSource is NewHTTPSnapshot with the watch's options.
 func NewHTTPSource(url string, opt HTTPOptions) *HTTPSnapshot {
-	c := &http.Client{CheckRedirect: keepLogin}
+	c := &http.Client{CheckRedirect: keepLogin, Transport: cameraTransport()}
 	if opt.TLSInsecure {
 		c.Transport = insecureTransport()
 	}
@@ -199,7 +199,7 @@ var (
 // and without this the camera is left with http://, which has no encryption.
 func insecureTransport() *http.Transport {
 	insecureOnce.Do(func() {
-		t := http.DefaultTransport.(*http.Transport).Clone()
+		t := newCameraTransport()
 		var ciphers []uint16
 		for _, c := range append(tls.CipherSuites(), tls.InsecureCipherSuites()...) {
 			ciphers = append(ciphers, c.ID)
