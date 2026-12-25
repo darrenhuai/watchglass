@@ -62,7 +62,7 @@ Tested on the fault frame, the flow watch reads 21.0 (below 30) and the fault wa
 
 Why it's set up this way:
 
-- **One watch per line.** tesseract reads the region as a single line of text, so the temperature and the status line get a box each. Two watches on one camera cost two snapshot requests per poll, nothing more.
+- **One watch per line.** tesseract reads the region as a single line of text, so the temperature and the status line get a box each. Two watches on one camera that poll at the same moment share one snapshot request.
 - **`grayscale` and `threshold: 110`.** Without them, tesseract read this panel's `52.5°C` as `525-6`: the decimal point and the degree sign got lost in the green backlight. Turning the crop black and white fixed it. Tune the number with Test this region on your own panel; the crop preview shows what tesseract gets.
 - **The pattern's capture group** picks the number after `FLOW`, whatever the rest of the line reads. The degree sign can come back as `°`, `o` or nothing, and the pattern doesn't care.
 - **`confirm: 3` and a 30 s interval.** A temperature that's still falling isn't an emergency, so the alert waits for three readings in a row below 30. The Value sensor in HA is the median of the last five readings, so a misread on one or two frames never makes a spike in the graph. One that tesseract repeats on most frames does, so check the reading with Test this region.

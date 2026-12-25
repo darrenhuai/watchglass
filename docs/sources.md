@@ -13,6 +13,8 @@ A watch's `source` is where watchglass gets a frame from each time it polls. For
 
 A webcam or capture card can be opened by one program at a time, so grabs from the same device take turns: two watches on one webcam, or the detail page's snapshot while a poll is running, wait for each other instead of failing.
 
+Watches with the same `source`, `headers` and `tls_insecure` share a picture when they ask for it at the same moment: the first one fetches it and the others use it. Many cameras serve one client at a time and refuse a second, so five boxes on one camera are one request, not five at once. If the addresses differ at all, even by a `?x=1`, each watch asks for its own.
+
 ## Snapshot URLs and MJPEG streams
 
 An `http(s)://` source is fetched once per poll. If the answer is a single image, that's the frame. If it's an MJPEG stream (`multipart/x-mixed-replace`, what an ESP32-CAM's `:81/stream`, OctoPrint's `?action=stream` or IP Webcam's `/video` send), watchglass reads the first frame and closes the connection, so the stream isn't held open between polls. Each fetch has 10 seconds to finish. Reading stops once the whole JPEG or PNG has arrived, so a camera that keeps the connection open after the picture, or sends the next one straight after it, gets a reading on every poll.
