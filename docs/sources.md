@@ -15,7 +15,7 @@ A webcam or capture card can be opened by one program at a time, so grabs from t
 
 ## Snapshot URLs and MJPEG streams
 
-An `http(s)://` source is fetched once per poll. If the answer is a single image, that's the frame. If it's an MJPEG stream (`multipart/x-mixed-replace`, what an ESP32-CAM's `:81/stream`, OctoPrint's `?action=stream` or IP Webcam's `/video` send), watchglass reads the first frame and closes the connection, so the stream isn't held open between polls. Each fetch has 10 seconds to finish.
+An `http(s)://` source is fetched once per poll. If the answer is a single image, that's the frame. If it's an MJPEG stream (`multipart/x-mixed-replace`, what an ESP32-CAM's `:81/stream`, OctoPrint's `?action=stream` or IP Webcam's `/video` send), watchglass reads the first frame and closes the connection, so the stream isn't held open between polls. Each fetch has 10 seconds to finish. Reading stops once the whole JPEG or PNG has arrived, so a camera that keeps the connection open after the picture, or sends the next one straight after it, gets a reading on every poll.
 
 Images are recognised by their content, not their extension, so a `.jpg` URL that sends a PNG is fine. watchglass reads JPEG and PNG. When the address sends something else, such as the camera's login page or a WebP image, the watch's page says what came instead.
 
