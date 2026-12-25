@@ -12,11 +12,15 @@ import (
 // For builds the frame source a watch's URL calls for. Unknown schemes are
 // an error here rather than a per-tick failure, so a mistyped source shows
 // up when the watch starts instead of silently never firing.
+//
+// Sources built for watches that ask a camera the same way (the same URL,
+// headers and certificate setting) share a grab under way (cameras).
 func For(w config.Watch) (Source, error) {
 	kind, err := config.SourceKind(w.Source)
 	if err != nil {
 		return nil, err
 	}
+	key := fmt.Sprintf("%q %q %t", w.Source, w.Headers, w.TLSInsecure)
 	switch kind {
 	case "http":
 		opt := HTTPOptions{TLSInsecure: w.TLSInsecure}
@@ -30,9 +34,16 @@ func For(w config.Watch) (Source, error) {
 				opt.Headers.Add(name, value)
 			}
 		}
-		return NewHTTPSource(w.Source, opt), nil
+		h := NewHTTPSource(w.Source, opt)
+		h.key = key
+		return h, nil
 	case "ffmpeg":
-		return NewFFmpeg(w.Source)
+		f, err := NewFFmpeg(w.Source)
+		if err != nil {
+			return nil, err
+		}
+		f.key = key
+		return f, nil
 	case "demo":
 		return demo.NewSource(strings.TrimPrefix(w.Source, demo.Prefix))
 	}

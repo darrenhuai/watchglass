@@ -89,10 +89,11 @@ unaffected by whatever the completion watch has already fired.
 
 ## Tuning notes
 
-Both watches poll the same camera and region independently. That's two
-HTTP GETs to the camera per `interval` instead of one, which is negligible
-for a local snapshot URL but worth knowing if you're watching several
-states on a slower or rate-limited camera.
+Both watches read the same camera. When their polls come at the same moment
+they share one request to it; when they drift apart (a different `interval`,
+or `max_interval` slowing one of them down) each makes its own. That's
+negligible for a local snapshot URL, but worth knowing if you're watching
+several states on a slower or rate-limited camera.
 
 `confirm: 3` on both matters more here than almost anywhere else in this
 gallery: touchscreen photos are exactly the kind of filmed-screen shot most

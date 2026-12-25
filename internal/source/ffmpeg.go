@@ -20,7 +20,8 @@ import (
 // time: when the poll loop, the detail page's snapshot and a Test each spawn
 // ffmpeg against the same device, all but one fail with "Could not run
 // graph" or "Device or resource busy", and the watch goes down for no
-// reason. Network streams have no such limit and are never queued.
+// reason. Grabs of the same watch source share one ffmpeg anyway (cameras);
+// this is for the ones that don't.
 var deviceSlots sync.Map // input string -> chan struct{} (capacity 1)
 
 func deviceSlot(input string) chan struct{} {
@@ -62,6 +63,8 @@ type FFmpeg struct {
 	// unreadable says what is wrong with a source whose login ffmpeg can't
 	// read the way it is typed; "" for any other (unreadableLogin).
 	unreadable string
+	// key, when set, is what grabs of the same source share (cameras).
+	key string
 }
 
 // NewFFmpeg builds a frame source for an rtsp://, rtsps://, v4l2:, dshow:,
@@ -158,6 +161,17 @@ func ffmpegInputArgs(input string) ([]string, error) {
 }
 
 func (f *FFmpeg) Grab(ctx context.Context) (image.Image, error) {
+	if f.key == "" {
+		return f.fetch(ctx)
+	}
+	name := "ffmpeg"
+	if f.camera != nil {
+		name += ": " + RedactURL(f.camera.String())
+	}
+	return cameras.grab(ctx, f.key, name, f.fetch)
+}
+
+func (f *FFmpeg) fetch(ctx context.Context) (image.Image, error) {
 	timeout := f.Timeout
 	if timeout <= 0 {
 		timeout = defaultFFmpegTimeout

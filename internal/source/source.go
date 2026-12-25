@@ -137,6 +137,8 @@ type HTTPSnapshot struct {
 	tlsInsecure bool
 	// Timeout overrides httpTimeout (tests).
 	Timeout time.Duration
+	// key, when set, is what grabs of the same source share (cameras).
+	key string
 }
 
 // digestState is what a camera's last Digest challenge taught us. It is
@@ -221,6 +223,13 @@ var ErrOldHTTPS = errors.New("no encryption in common with the camera: set tls_i
 var noCommonTLSRe = regexp.MustCompile(`tls: (?:protocol version not supported|server selected unsupported protocol version|server chose an unconfigured cipher suite|handshake failure|insufficient security level)`)
 
 func (h *HTTPSnapshot) Grab(ctx context.Context) (image.Image, error) {
+	if h.key == "" {
+		return h.fetch(ctx)
+	}
+	return cameras.grab(ctx, h.key, "snapshot "+RedactURL(h.URL), h.fetch)
+}
+
+func (h *HTTPSnapshot) fetch(ctx context.Context) (image.Image, error) {
 	timeout := h.Timeout
 	if timeout <= 0 {
 		timeout = httpTimeout
