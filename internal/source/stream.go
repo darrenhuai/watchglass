@@ -37,7 +37,8 @@ func firstPart(body io.Reader, contentType string) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read first frame of the stream: %w", err)
 	}
-	part, err := multipart.NewReader(io.MultiReader(bytes.NewReader(read), br), boundary).NextPart()
+	stream := bufio.NewReader(io.MultiReader(bytes.NewReader(read), br))
+	part, err := multipart.NewReader(tolerantPart(stream), boundary).NextPart()
 	if err != nil {
 		return nil, fmt.Errorf("read first frame of the stream: %w", err)
 	}
