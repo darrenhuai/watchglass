@@ -300,9 +300,11 @@ func TestSevenSegSmallDigitsInABigBox(t *testing.T) {
 	// empties it, so what one reading allocates depends on when the last GC
 	// ran: about 15 MB with the buffers pooled, about 100 MB without, more
 	// when a GC lands in the middle of the reading. So each try empties the
-	// pool first and holds the GC off while it reads, and the least of
-	// three counts: now and then a reading still misses a buffer that sits
-	// in another processor's share of the pool.
+	// pool first and holds the GC off while it reads. The pool also has a
+	// share per processor, and a reading that a busy machine moves from one
+	// to another misses the buffers it left behind, so it reads on one. The
+	// least of three counts.
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	mb := ^uint64(0)
 	for range 3 {
 		runtime.GC()
