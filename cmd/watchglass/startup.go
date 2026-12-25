@@ -18,9 +18,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/darrenhuai/watchglass/internal/config"
 	"github.com/darrenhuai/watchglass/internal/demo"
 	"github.com/darrenhuai/watchglass/internal/history"
 	"github.com/darrenhuai/watchglass/internal/ocr"
+	"github.com/darrenhuai/watchglass/internal/source"
 	"github.com/darrenhuai/watchglass/internal/supervisor"
 	"github.com/darrenhuai/watchglass/internal/web"
 )
@@ -550,4 +552,25 @@ var portFree = func(addr string) bool {
 func isLoopback(listen string) bool {
 	return strings.HasPrefix(listen, "127.0.0.1") || strings.HasPrefix(listen, "localhost") ||
 		strings.HasPrefix(listen, "[::1]")
+}
+
+// noFFmpegNote is the boot log's line for the watches that get their
+// picture through ffmpeg, when it isn't installed; "" when none does.
+func noFFmpegNote(watches []config.Watch) string {
+	var names []string
+	for _, w := range watches {
+		if kind, err := config.SourceKind(w.Source); err == nil && kind == "ffmpeg" {
+			names = append(names, strconv.Quote(w.Name))
+		}
+	}
+	var who string
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		who = "watch " + names[0] + " gets no picture without it"
+	default:
+		who = fmt.Sprintf("%d watches get no picture without it (%s)", len(names), strings.Join(names, ", "))
+	}
+	return "ffmpeg isn't installed, and " + who + ". Install it (" + source.FFmpegInstall() + ")"
 }

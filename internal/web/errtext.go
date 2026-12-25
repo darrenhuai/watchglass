@@ -125,10 +125,7 @@ func summarizeErr(msg string) string {
 		return by("HOST answered HTTP "+m[1], "Camera answered HTTP "+m[1])
 	}
 	switch {
-	// An ffmpeg that exited ran: its "No such file or directory" is about
-	// what it was asked to open, such as a /dev/video0 that isn't there.
-	case strings.Contains(low, "ffmpeg") && !strings.Contains(low, "exit status") && (strings.Contains(low, "executable file not found") ||
-		strings.Contains(low, "no such file or directory") && !strings.Contains(low, "://")):
+	case noFFmpeg(low):
 		return "ffmpeg isn't installed"
 	// Both come wrapped in "decode: ", so they go before the case for it.
 	case strings.Contains(low, " byte cap"), strings.Contains(low, " pixel cap"):
@@ -188,7 +185,8 @@ func undecodable(msg string) bool {
 // refused" says nothing about that. WATCHGLASS_IN_CONTAINER (set by the
 // image) makes it certain. And a USB camera ffmpeg wasn't allowed to open
 // (v4l2DeniedHint) or couldn't find (v4l2MissingHint), and a Windows
-// camera (dshow:) by a name ffmpeg couldn't find.
+// camera (dshow:) by a name ffmpeg couldn't find. And ffmpeg itself, when
+// it isn't installed.
 func errHint(msg string) string {
 	if strings.Contains(msg, source.ErrCertNotTrusted.Error()) {
 		return "If the camera has a self-signed certificate, tick Certificate: Don't check it (under Polling) and save."
@@ -215,6 +213,9 @@ func errHint(msg string) string {
 		return "Put the camera's user and password in the source URL: " + scheme + "://user:password@camera/…"
 	}
 	low := strings.ToLower(msg)
+	if noFFmpeg(low) {
+		return "Install it (" + source.FFmpegInstall() + "). If this is still here a minute later, restart watchglass."
+	}
 	if strings.Contains(low, webPage) {
 		return "Open that page in a browser, right-click the live picture and copy its image address. The camera URL list in the docs has the addresses common brands use."
 	}
@@ -237,6 +238,14 @@ func errHint(msg string) string {
 		return "watchglass runs in a container here, and 127.0.0.1 is the container itself. Use the camera host's LAN IP, or host.docker.internal for a camera on the Docker host."
 	}
 	return "If watchglass runs in Docker or WSL, 127.0.0.1 is that container, not your computer. Use the host's LAN IP or host.docker.internal."
+}
+
+// noFFmpeg reports a grab error, in lower case, that says ffmpeg isn't
+// installed. An ffmpeg that exited ran: its "No such file or directory" is
+// about what it was asked to open, such as a /dev/video0 that isn't there.
+func noFFmpeg(low string) bool {
+	return strings.Contains(low, "ffmpeg") && !strings.Contains(low, "exit status") && (strings.Contains(low, "executable file not found") ||
+		strings.Contains(low, "no such file or directory") && !strings.Contains(low, "://"))
 }
 
 // v4l2DeniedHint is errHint's advice for a USB camera (a v4l2: source)

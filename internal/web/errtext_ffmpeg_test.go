@@ -3,6 +3,8 @@ package web
 import (
 	"strings"
 	"testing"
+
+	"github.com/darrenhuai/watchglass/internal/source"
 )
 
 // On Linux, macOS and in Docker ffmpeg exits with its negative error code
@@ -28,10 +30,14 @@ func TestSummarizeErrFFmpegExitStatus(t *testing.T) {
 		{"not on PATH", `grab: ffmpeg: exec: "ffmpeg": executable file not found in $PATH`, "ffmpeg isn't installed"},
 		{"no binary at that path", "grab: ffmpeg: fork/exec /usr/bin/ffmpeg: no such file or directory", "ffmpeg isn't installed"},
 	}
+	install := "Install it (" + source.FFmpegInstall() + "). If this is still here a minute later, restart watchglass."
 	for _, c := range cases {
 		got := summarizeErr(c.msg)
 		if got != c.want {
 			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
+		if missing := c.want == "ffmpeg isn't installed"; missing != (errHint(c.msg) == install) {
+			t.Errorf("%s: hint = %q", c.name, errHint(c.msg))
 		}
 		if strings.Contains(got, "HTTP") {
 			t.Errorf("%s: %q calls ffmpeg's exit status an HTTP answer", c.name, got)
@@ -132,13 +138,9 @@ func TestErrHintV4L2MissingDevice(t *testing.T) {
 	}
 	t.Setenv("SUPERVISOR_TOKEN", "")
 	// Not a USB camera: no hint.
-	for _, msg := range []string{
-		"grab: ffmpeg: exit status 254: [file @ 0x1] /srv/frames/a.png: No such file or directory",
-		"grab: ffmpeg: fork/exec /usr/bin/ffmpeg: no such file or directory",
-	} {
-		if got := errHint(msg); got != "" {
-			t.Errorf("errHint(%q) = %q, want none", msg, got)
-		}
+	other := "grab: ffmpeg: exit status 254: [file @ 0x1] /srv/frames/a.png: No such file or directory"
+	if got := errHint(other); got != "" {
+		t.Errorf("errHint(%q) = %q, want none", other, got)
 	}
 	if got := withHint(summarizeErr(missing), missing); !strings.HasPrefix(got, "ffmpeg couldn't read the stream: no such file or directory. Pass the camera into the container") {
 		t.Errorf("withHint = %q", got)
