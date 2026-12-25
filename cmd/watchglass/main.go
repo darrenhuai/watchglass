@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -97,14 +96,13 @@ func main() {
 // at boot, the way the web UI and the logs show a source. config.Load's
 // refusals quote a source they can't use ("unsupported source
 // \"ftp://user:pass@cam/...\""), and that text goes to the console, a
-// container's log and the add-on's log page. sources are the URLs the
-// error may quote, when the caller knows them. The result still unwraps to
+// container's log and the add-on's log page. The result still unwraps to
 // err, so errors.Is keeps working (permissionHint relies on it).
-func redactBootErr(err error, sources ...string) error {
+func redactBootErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	msg := source.RedactText(err.Error(), sources...)
+	msg := source.RedactText(err.Error())
 	if msg == err.Error() {
 		return err
 	}
@@ -216,20 +214,12 @@ func run(o options) error {
 	// install on its page, in the list and in Home Assistant; the rest
 	// run (supervisor.Start, startWatches).
 
-	needsFFmpegWatch := ""
-	for _, w := range cfg.Watches {
-		kind, err := config.SourceKind(w.Source)
-		if err != nil {
-			return redactBootErr(err, w.Source)
-		}
-		if kind == "ffmpeg" && needsFFmpegWatch == "" {
-			needsFFmpegWatch = w.Name
-		}
-	}
-	if needsFFmpegWatch != "" {
-		if _, err := exec.LookPath("ffmpeg"); err != nil {
-			return fmt.Errorf("watch %q uses an rtsp/device source but ffmpeg is not on PATH; "+
-				"install it (e.g. apt install ffmpeg / choco install ffmpeg)", needsFFmpegWatch)
+	// Nor does a missing ffmpeg stop the watches that don't need it. The
+	// ones that do say so on their pages, go down like any watch with no
+	// picture, and start reading once it is installed.
+	if line := noFFmpegNote(cfg.Watches); line != "" {
+		if _, err := source.FindFFmpeg(); err != nil {
+			log.Print(line)
 		}
 	}
 

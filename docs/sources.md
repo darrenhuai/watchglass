@@ -65,7 +65,7 @@ For these, watchglass starts ffmpeg once per poll, grabs a single frame and lets
 - `rtsps://` works where the camera offers it (UniFi Protect does).
 - A refused RTSP login waits between tries the same way as a snapshot URL's ([Logins](#logins)).
 - `ffmpeg:` splits its arguments on spaces, so a value can't contain one. `-f gdigrab -i desktop` works; `-i title=My Window` doesn't.
-- ffmpeg isn't bundled with the binaries. The Docker image has it.
+- ffmpeg isn't bundled with the binaries. The Docker image has it. Without it, the watches that need it say so on their pages and every other watch runs; once it is [installed](install.md#what-to-install-for-reading-text-and-streams), they start reading.
 
 ### Your own screen
 

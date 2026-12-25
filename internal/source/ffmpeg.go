@@ -388,7 +388,7 @@ func noFrameInTime(camera *url.URL, allowed time.Duration, ctxErr error, msg str
 }
 
 func runFFmpeg(ctx context.Context, bin string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := exec.CommandContext(ctx, ffmpegPath(bin), args...)
 	// On Windows, a console of its own, so closing watchglass's window
 	// doesn't kill a grab in flight (console_windows.go).
 	ownConsole(cmd)

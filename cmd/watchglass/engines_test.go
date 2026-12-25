@@ -4,11 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
-	"log"
-	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -47,7 +42,6 @@ var readyRe = regexp.MustCompile(`http://127\.0\.0\.1:\d+`)
 // says what to install; watchglass itself starts, with every other watch.
 // It used to refuse to start at all.
 func TestBootGoesOnWithoutAWatchsEngine(t *testing.T) {
-	dir := t.TempDir()
 	cfg := `watches:
   - name: good
     source: demo:sevenseg
@@ -68,69 +62,22 @@ func TestBootGoesOnWithoutAWatchsEngine(t *testing.T) {
     region: {x: 0.1, y: 0.1, w: 0.8, h: 0.3}
     trigger: {type: ocr_match, pattern: COMPLETE, confirm: 1}
 `
-	p := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	logs := &syncBuffer{}
-	log.SetOutput(logs)
-	defer log.SetOutput(os.Stderr)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	orig := runContext
-	runContext = func() (context.Context, context.CancelFunc) { return ctx, cancel }
-	defer func() { runContext = orig }()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- run(options{configPath: p, dbPath: filepath.Join(dir, "w.db"), listen: "127.0.0.1:0", tempDir: dir,
-			tesseract: filepath.Join(dir, "no-tesseract.exe"), python: filepath.Join(dir, "no-python.exe")})
-	}()
-	var base string
-	for deadline := time.Now().Add(2 * time.Minute); base == ""; {
-		select {
-		case err := <-done:
-			t.Fatalf("watchglass stopped at start: %v\n%s", err, logs)
-		case <-time.After(20 * time.Millisecond):
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("never ready:\n%s", logs)
-		}
-		base = readyRe.FindString(logs.String())
-	}
-	get := func(path string) string {
-		t.Helper()
-		resp, err := http.Get(base + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
-		return string(b)
-	}
+	b := boot(t, cfg)
 	// It names tesseract as the watch's own choice (engine: tesseract) and
 	// offers only the engine that is there: rapidocr is missing too.
-	if page := get("/watch/text"); !strings.Contains(page, "This watch reads with tesseract, and tesseract isn&#39;t installed.") ||
+	if page := b.get(t, "/watch/text"); !strings.Contains(page, "This watch reads with tesseract, and tesseract isn&#39;t installed.") ||
 		!strings.Contains(page, "or switch Engine to sevenseg.") || strings.Contains(page, "sevenseg or rapidocr") {
 		t.Errorf("the text watch's page doesn't say tesseract isn't installed, worded for the watch")
 	}
-	if page := get("/watch/rapid"); !strings.Contains(page, "no Python with the rapidocr package was found") {
+	if page := b.get(t, "/watch/rapid"); !strings.Contains(page, "no Python with the rapidocr package was found") {
 		t.Errorf("the rapid watch's page doesn't say rapidocr isn't installed")
 	}
-	if page := get("/watch/good"); strings.Contains(page, "isn&#39;t installed") {
+	if page := b.get(t, "/watch/good"); strings.Contains(page, "isn&#39;t installed") {
 		t.Errorf("the good watch's page says an engine isn't installed")
 	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("run = %v", err)
-		}
-	case <-time.After(time.Minute):
-		t.Fatal("run didn't stop")
-	}
+	b.stop(t)
 	// Each reason once in the log, naming the watch once.
-	out := logs.String()
+	out := b.logs.String()
 	for _, want := range []string{`ERROR: watch "text" failed to start: needs OCR but tesseract wasn't found`,
 		`ERROR: watch "rapid" failed to start: needs the rapidocr engine`} {
 		if n := strings.Count(out, want); n != 1 {

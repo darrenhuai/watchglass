@@ -136,6 +136,8 @@ engines: tesseract=C:\Program Files\Tesseract-OCR\tesseract.exe, sevenseg=built-
 
 For rapidocr, watchglass tries `python3` and then `python`, and keeps the first that can import `rapidocr` and `onnxruntime`. `-python /path/to/venv/bin/python` picks one. Each read starts Python and loads the models (about 4 s on a desktop PC, up to 6, more on a Pi), so give rapidocr watches an interval of 10 s or more. If Python takes more than 15 s to answer when watchglass starts, the line says rapidocr "didn't answer within 15s, checking again in the background". Its watches wait for that second check, which gets up to 2 minutes, and start if rapidocr answers. If it doesn't answer then either, they stay stopped until watchglass restarts.
 
+ffmpeg is looked up on every poll: on PATH, then where winget, Chocolatey and Homebrew put it. Installed one of those ways, it needs no restart. Until it is there, the watches that use it show an error and the rest run.
+
 ## Run it as a service (systemd)
 
 The Linux archives include `watchglass.service`. As root, from the unpacked folder:
